@@ -58,3 +58,16 @@ export interface CancelarCompraResultado {
   compraId: string;
   estado: "cancelada";
 }
+
+// Solo las compras cerradas sin acción pendiente se pueden ocultar de "Mis compras".
+export const ESTADOS_COMPRA_OCULTABLES: readonly EstadoCompra[] = [
+  "reembolsada",
+  "cancelada",
+];
+
+// Fila de diagnóstico cuando el UPDATE guardado de ocultar no afectó ninguna fila.
+export interface CompraOcultableRow {
+  estado: EstadoCompra;
+  oculta_en: string | null;
+  orden_activa: boolean;
+}

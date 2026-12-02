@@ -7,6 +7,7 @@ import {
   Compra,
   CrearCompraResultado,
   EstadoCompraDescarga,
+  ESTADOS_COMPRA_OCULTABLES,
   MisComprasItem,
 } from "../interfaces/compra.interface";
 import { CompraRow, TipoCompra } from "../interfaces/pago.interface";
@@ -39,6 +40,7 @@ type CompraConMaterial = Partial<CompraRow> &
 export const CODIGO_COMPRA_DUPLICADA = "COMPRA_DUPLICADA";
 const MSG_COMPRA_DUPLICADA = "Ya compraste este diseño";
 export const CODIGO_COMPRA_NO_CANCELABLE = "COMPRA_NO_CANCELABLE";
+export const CODIGO_COMPRA_NO_OCULTABLE = "COMPRA_NO_OCULTABLE";
 
 function esCompraCobrada(estado: CompraRow["estado"] | undefined): boolean {
   return estado === "pagada" || estado === "completada";
@@ -353,6 +355,36 @@ export const compraService = {
     );
 
     return { compraId, estado: "cancelada" };
+  },
+
+  // Borrado lógico para el comprador: oculta de "Mis compras" una compra reembolsada o cancelada
+  // sin orden de fabricación activa. Idempotente. La compra ajena responde 404 (igual que la
+  // inexistente) para no revelar su existencia.
+  async ocultar(compraId: string, compradorId: string): Promise<void> {
+    if (await compraRepository.ocultar(compraId, compradorId)) return;
+
+    const compra = await compraRepository.getParaOcultar(compraId, compradorId);
+    if (!compra) {
+      throw new NotFoundError("Compra no encontrada");
+    }
+    if (compra.oculta_en) return;
+    if (!ESTADOS_COMPRA_OCULTABLES.includes(compra.estado)) {
+      throw new ConflictError(
+        "Solo se pueden eliminar compras reembolsadas o canceladas",
+        CODIGO_COMPRA_NO_OCULTABLE,
+      );
+    }
+    if (compra.orden_activa) {
+      throw new ConflictError(
+        "La compra tiene una orden de fabricación en curso",
+        CODIGO_COMPRA_NO_OCULTABLE,
+      );
+    }
+    // El estado cambió entre el UPDATE y la lectura: el cliente puede reintentar.
+    throw new ConflictError(
+      "La compra cambió de estado, volvé a intentarlo",
+      CODIGO_COMPRA_NO_OCULTABLE,
+    );
   },
 
   async misCompras(compradorId: string): Promise<MisComprasItem[]> {

@@ -332,6 +332,26 @@ export const pagoPaths = {
       },
     },
   },
+  "/compras/{id}": {
+    delete: {
+      tags: ["Pagos"],
+      summary: "Eliminar (ocultar) una compra de Mis compras",
+      description:
+        "Borrado lógico para el comprador: marca la compra como oculta y deja de aparecer en GET /compras/mis-compras (no borra la compra ni afecta pagos, ledger ni la descarga). Solo compras propias en estado 'reembolsada' o 'cancelada' y sin una orden de fabricación activa (estado distinto de cancelado, rechazado o completado). Idempotente: si ya estaba oculta responde 204 igual. Una compra de otro usuario responde 404, igual que una inexistente.",
+      security: cookieSession,
+      parameters: [uuidParam("ID de la compra")],
+      responses: {
+        204: { description: "Compra oculta (o ya lo estaba). Sin cuerpo." },
+        400: err("id inválido"),
+        401: err("Sesión (cookie mec3d_session) ausente o inválida"),
+        404: err("Compra no encontrada (o no es del usuario)"),
+        409: err(
+          "code COMPRA_NO_OCULTABLE: la compra no está reembolsada/cancelada o tiene una orden de fabricación en curso",
+        ),
+        429: err("Demasiados intentos"),
+      },
+    },
+  },
   "/compras/{id}/estado-pago": {
     get: {
       tags: ["Pagos"],

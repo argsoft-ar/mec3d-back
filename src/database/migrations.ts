@@ -148,6 +148,56 @@ export const CONVERSACION_LECTURAS_SQL = `
   CREATE INDEX IF NOT EXISTS idx_conversacion_lecturas_usuario ON conversacion_lecturas (usuario_id);
 `;
 
+// Índices del listado público de diseños (GET /productos). Todos parciales sobre los diseños
+// activos: el listado siempre filtra eliminado_en IS NULL.
+
+// Búsqueda sin tildes ni mayúsculas: lower(public.f_unaccent(col)) LIKE '%' || <término normalizado
+// con lower(public.f_unaccent(...)) y comodines escapados> || '%' (ver diseno.repository.ts),
+// resuelta por índices GIN de trigramas sobre esa misma expresión de columna.
+// unaccent() es STABLE (depende del search_path y del diccionario) y no se puede indexar: el
+// wrapper IMMUTABLE fija esquema y diccionario. Orden válido: extensiones -> función -> índices.
+export const DISENOS_BUSQUEDA_SQL = `
+  CREATE EXTENSION IF NOT EXISTS pg_trgm;
+  CREATE EXTENSION IF NOT EXISTS unaccent;
+  CREATE OR REPLACE FUNCTION public.f_unaccent(text) RETURNS text
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE STRICT
+    AS $fn$ SELECT public.unaccent('public.unaccent'::regdictionary, $1) $fn$;
+  CREATE INDEX IF NOT EXISTS idx_disenos_titulo_unaccent_trgm
+    ON disenos USING gin (lower(public.f_unaccent(titulo)) gin_trgm_ops) WHERE eliminado_en IS NULL;
+  CREATE INDEX IF NOT EXISTS idx_disenos_descripcion_unaccent_trgm
+    ON disenos USING gin (lower(public.f_unaccent(descripcion)) gin_trgm_ops) WHERE eliminado_en IS NULL;
+`;
+
+// Un btree por cada orden de sortBy, con d.id como desempate (mismo orden que ORDEN_LISTADO en
+// diseno.repository.ts), más el filtro por categoría.
+export const DISENOS_ORDEN_INDEXES_SQL = `
+  CREATE INDEX IF NOT EXISTS idx_disenos_activos_creado
+    ON disenos (creado_en DESC, id DESC) WHERE eliminado_en IS NULL;
+  CREATE INDEX IF NOT EXISTS idx_disenos_activos_precio
+    ON disenos (precio_base, id) WHERE eliminado_en IS NULL;
+  CREATE INDEX IF NOT EXISTS idx_disenos_activos_rating
+    ON disenos (rating DESC NULLS LAST, id DESC) WHERE eliminado_en IS NULL;
+  CREATE INDEX IF NOT EXISTS idx_disenos_activos_descargas
+    ON disenos (descargas DESC NULLS LAST, id DESC) WHERE eliminado_en IS NULL;
+  CREATE INDEX IF NOT EXISTS idx_disenos_activos_categoria
+    ON disenos (categoria_id) WHERE eliminado_en IS NULL;
+`;
+
+// Diseños activos de un diseñador: filtro disenadorId del listado, resumen público (agregado) y
+// "mis diseños" (mismo orden que ORDEN_LISTADO.recientes). El idx_disenos_disenador completo
+// se conserva: lo usan lecturas que incluyen eliminados (FK, accesos a archivos comprados).
+export const DISENOS_DISENADOR_INDEX_SQL = `
+  CREATE INDEX IF NOT EXISTS idx_disenos_activos_disenador
+    ON disenos (disenador_id, creado_en DESC, id DESC) WHERE eliminado_en IS NULL;
+`;
+
+// Esquema vigente de los índices del listado (init.ts, DBs nuevas).
+export const DISENOS_LISTADO_INDEXES_SQL = `
+  ${DISENOS_BUSQUEDA_SQL}
+  ${DISENOS_ORDEN_INDEXES_SQL}
+  ${DISENOS_DISENADOR_INDEX_SQL}
+`;
+
 // 1 = esquema con ledger de pagos y código de entrega HMAC (anterior al versionado).
 // 2 = hardening: uploads, disputas, retención de payouts, cooldown de cuenta, reintentos de
 //     webhook, invariantes del ledger. Todas las sentencias son idempotentes.
@@ -160,6 +210,13 @@ export const CONVERSACION_LECTURAS_SQL = `
 //     comprador + diseño.
 // 9 = conversacion_lecturas (mensajes no leídos) con backfill: lo histórico queda leído.
 // 10 = cierre de conversación por participante (cerrada_por_comprador_en / _fabricante_en).
+// 11 = listado de diseños con búsqueda/filtros/orden: pg_trgm + índices parciales (reemplaza
+//      idx_disenos_activos por idx_disenos_activos_creado, que agrega el desempate por id).
+// 12 = compras.oculta_en: el comprador oculta de "Mis compras" las compras cerradas.
+// 13 = búsqueda sin tildes: unaccent + f_unaccent (IMMUTABLE) y los trigramas de v11 pasan a
+//      indexar lower(f_unaccent(col)).
+// 14 = idx_disenos_activos_disenador: índice parcial (activos) por diseñador para el filtro
+//      disenadorId del listado, el resumen público del diseñador y "mis diseños".
 export const MIGRATIONS: Migration[] = [
   { version: 1, nombre: "esquema_base", sql: "" },
   {
@@ -338,6 +395,39 @@ export const MIGRATIONS: Migration[] = [
         ADD COLUMN IF NOT EXISTS cerrada_por_comprador_en TIMESTAMPTZ NULL,
         ADD COLUMN IF NOT EXISTS cerrada_por_fabricante_en TIMESTAMPTZ NULL;
     `,
+  },
+  {
+    version: 11,
+    nombre: "disenos_listado_busqueda",
+    // SQL congelado tal como se aplicó (los trigramas sobre la columna cruda los reemplaza v13).
+    sql: `
+      CREATE EXTENSION IF NOT EXISTS pg_trgm;
+      CREATE INDEX IF NOT EXISTS idx_disenos_titulo_trgm
+        ON disenos USING gin (titulo gin_trgm_ops) WHERE eliminado_en IS NULL;
+      CREATE INDEX IF NOT EXISTS idx_disenos_descripcion_trgm
+        ON disenos USING gin (descripcion gin_trgm_ops) WHERE eliminado_en IS NULL;
+      ${DISENOS_ORDEN_INDEXES_SQL}
+      DROP INDEX IF EXISTS idx_disenos_activos;
+    `,
+  },
+  {
+    version: 12,
+    nombre: "compras_oculta_en",
+    sql: `ALTER TABLE compras ADD COLUMN IF NOT EXISTS oculta_en TIMESTAMPTZ NULL;`,
+  },
+  {
+    version: 13,
+    nombre: "disenos_busqueda_unaccent",
+    sql: `
+      DROP INDEX IF EXISTS idx_disenos_titulo_trgm;
+      DROP INDEX IF EXISTS idx_disenos_descripcion_trgm;
+      ${DISENOS_BUSQUEDA_SQL}
+    `,
+  },
+  {
+    version: 14,
+    nombre: "disenos_activos_por_disenador",
+    sql: DISENOS_DISENADOR_INDEX_SQL,
   },
 ];
 

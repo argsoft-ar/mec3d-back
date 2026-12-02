@@ -7,9 +7,13 @@ import {
   cancelarCompra,
   getEstadoPago,
   getEstadoCompraDiseno,
+  ocultarCompra,
 } from "../controllers/compra.controller";
 import { authenticateToken } from "../middlewares/auth.middleware";
-import { pagoLimiter } from "../middlewares/rate-limit.middleware";
+import {
+  ocultarCompraLimiter,
+  pagoLimiter,
+} from "../middlewares/rate-limit.middleware";
 import { validateSchema } from "../middlewares/validate.middleware";
 import { uuidParamSchema } from "../schemas/common.schema";
 import {
@@ -72,6 +76,16 @@ router.get(
   authenticateToken,
   validateSchema(uuidParamSchema),
   descargarArchivo,
+);
+
+// Borrado lógico: el comprador oculta de "Mis compras" una compra reembolsada o cancelada
+// sin orden de fabricación activa (204, idempotente; 404 si no es suya).
+router.delete(
+  "/:id",
+  authenticateToken,
+  ocultarCompraLimiter,
+  validateSchema(uuidParamSchema),
+  ocultarCompra,
 );
 
 export default router;

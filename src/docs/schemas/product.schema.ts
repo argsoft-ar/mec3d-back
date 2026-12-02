@@ -36,9 +36,63 @@ export const productSchemaDoc = {
     type: "object",
     properties: {
       initials: { type: "string", example: "JD" },
-      name: { type: "string", example: "John Doe" },
+      name: {
+        type: "string",
+        description: 'username del diseñador ("Anónimo" si no tiene)',
+        example: "john_doe",
+      },
       tagline: { type: "string", example: "Diseñador 3D" },
+      zonaId: {
+        type: "integer",
+        nullable: true,
+        description: "Código INDEC de la zona del diseñador",
+        example: 6441,
+      },
     },
+  },
+  PublicDesigner: {
+    type: "object",
+    description:
+      "Datos públicos del diseñador (nunca incluye email ni datos de contacto)",
+    required: ["id", "name", "initials", "tagline", "zonaId"],
+    properties: {
+      id: { type: "string", format: "uuid" },
+      name: { type: "string", example: "john_doe" },
+      initials: { type: "string", example: "JO" },
+      tagline: { type: "string", example: "Diseñador 3D" },
+      zonaId: { type: "integer", nullable: true, example: 6441 },
+    },
+  },
+  DesignerResumen: {
+    type: "object",
+    description:
+      "Resumen calculado sobre los diseños activos (no eliminados) del diseñador.",
+    required: ["designer", "totalDisenos", "totalDescargas", "ratingPromedio"],
+    properties: {
+      designer: { $ref: "#/components/schemas/PublicDesigner" },
+      totalDisenos: { type: "integer", minimum: 1, example: 12 },
+      totalDescargas: { type: "integer", minimum: 0, example: 340 },
+      ratingPromedio: {
+        type: "number",
+        minimum: 0,
+        maximum: 5,
+        description:
+          "Promedio del rating de sus diseños activos, redondeado a 2 decimales (los diseños sin calificar cuentan como 0)",
+        example: 4.27,
+      },
+    },
+  },
+  OwnProduct: {
+    description:
+      "Producto propio: misma forma que Product más archivoUrl (solo para el dueño).",
+    allOf: [
+      { $ref: "#/components/schemas/Product" },
+      {
+        type: "object",
+        required: ["archivoUrl"],
+        properties: { archivoUrl: { type: "string", format: "uri" } },
+      },
+    ],
   },
   Product: {
     type: "object",

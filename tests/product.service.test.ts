@@ -13,6 +13,9 @@ jest.mock("../src/repositories/diseno.repository", () => ({
     getByIdWithDesigner: jest.fn(),
     deleteProduct: jest.fn(),
     clearPreviewUrl: jest.fn().mockResolvedValue(undefined),
+    getAllProductsPaginated: jest.fn(),
+    getByDesigner: jest.fn(),
+    getResumenDisenador: jest.fn(),
   },
 }));
 jest.mock("../src/repositories/compra.repository", () => ({
@@ -47,6 +50,8 @@ import { compraRepository } from "../src/repositories/compra.repository";
 import { ordenFabricacionRepository } from "../src/repositories/orden-fabricacion.repository";
 import { catalogoService } from "../src/services/catalogo.service";
 import { withTransaction } from "../src/utils/transaction.util";
+import { listProductsSchema } from "../src/schemas/diseno.schema";
+import { paginationSchema } from "../src/schemas/pagination.schema";
 
 const diseno = disenoRepository as jest.Mocked<typeof disenoRepository>;
 const compras = compraRepository as jest.Mocked<typeof compraRepository>;
@@ -104,6 +109,95 @@ beforeEach(() => {
   catalogo.getMaterialesDeDiseno.mockResolvedValue([
     { id: 1, nombre: "PLA", tecnologia_id: 1 },
   ]);
+});
+
+describe("productService: resumen público del diseñador", () => {
+  const fila = {
+    designer_id: USER,
+    designer_name: "ana",
+    designer_tagline: "Modelos mecánicos",
+    designer_zona_id: null,
+    total_disenos: "4",
+    total_descargas: "1500",
+    rating_promedio: "3.75",
+  };
+
+  it("por id: mapea a números y al diseñador público (sin datos privados)", async () => {
+    diseno.getResumenDisenador.mockResolvedValue(fila);
+    await expect(productService.getResumenDisenador(USER)).resolves.toEqual({
+      designer: {
+        id: USER,
+        name: "ana",
+        initials: "AN",
+        tagline: "Modelos mecánicos",
+        zonaId: null,
+      },
+      totalDisenos: 4,
+      totalDescargas: 1500,
+      ratingPromedio: 3.75,
+    });
+    expect(diseno.getResumenDisenador).toHaveBeenCalledWith({ id: USER });
+  });
+
+  it("rating promedio 0 y nombre Anónimo cuando faltan", async () => {
+    diseno.getResumenDisenador.mockResolvedValue({
+      ...fila,
+      designer_name: null,
+      designer_tagline: null,
+      rating_promedio: "0",
+    });
+    const r = await productService.getResumenDisenador(USER);
+    expect(r.ratingPromedio).toBe(0);
+    expect(r.designer).toMatchObject({
+      name: "Anónimo",
+      initials: "AN",
+      tagline: "Diseñador 3D",
+    });
+  });
+
+  it("404 si el usuario no existe o no tiene diseños públicos", async () => {
+    diseno.getResumenDisenador.mockResolvedValue(null);
+    await expect(productService.getResumenDisenador(USER)).rejects.toMatchObject(
+      { statusCode: 404 },
+    );
+  });
+
+  it("por nombre: busca por username y responde la misma forma; 404 si no hay match", async () => {
+    diseno.getResumenDisenador.mockResolvedValueOnce(fila);
+    const r = await productService.getResumenDisenadorPorNombre("Ana");
+    expect(r.designer.id).toBe(USER);
+    expect(diseno.getResumenDisenador).toHaveBeenCalledWith({
+      username: "Ana",
+    });
+
+    diseno.getResumenDisenador.mockResolvedValueOnce(null);
+    await expect(
+      productService.getResumenDisenadorPorNombre("nadie"),
+    ).rejects.toMatchObject({ statusCode: 404 });
+  });
+});
+
+describe("productService.getOwnById (mis-disenos/:id)", () => {
+  it("pide archivo_url filtrando por dueño y lo devuelve", async () => {
+    diseno.getByIdWithDesigner.mockResolvedValue({
+      id: ID,
+      designer_id: USER,
+      archivo_url: `${base}/a.stl`,
+    });
+    const p = await productService.getOwnById(ID, USER);
+    expect(p.archivoUrl).toBe(`${base}/a.stl`);
+    expect(diseno.getByIdWithDesigner).toHaveBeenCalledWith(ID, {
+      incluirArchivo: true,
+      disenadorId: USER,
+    });
+  });
+
+  it("404 si no existe, está eliminado o es de otro usuario", async () => {
+    diseno.getByIdWithDesigner.mockResolvedValue(null);
+    await expect(productService.getOwnById(ID, USER)).rejects.toMatchObject({
+      statusCode: 404,
+    });
+  });
 });
 
 describe("productService: coherencia archivoUrl / categoría / formato", () => {

@@ -69,6 +69,26 @@ export const productoEscrituraLimiter = rateLimit({
   legacyHeaders: false,
 });
 
+// Hay búsqueda si llega `q` con contenido (o con forma inválida, p. ej. repetido: igual cuenta).
+// q ausente o en blanco no busca: ese listado lo cubre solo el apiLimiter global.
+export const tieneBusqueda = (req: Request): boolean => {
+  const q = req.query.q;
+  if (q === undefined) return false;
+  return typeof q !== "string" || q.trim() !== "";
+};
+
+// Búsqueda pública (GET /productos?q=): cada término es un LIKE sobre índices de trigramas,
+// bastante más caro que el listado sin filtro de texto; se limita por IP. Va antes de la
+// validación para que también cuenten los intentos con q inválido.
+export const busquedaLimiter = rateLimit({
+  windowMs: 60 * 1000, // 1 minuto
+  max: 60,
+  message: { error: "Demasiadas búsquedas, intente más tarde" },
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: (req) => !tieneBusqueda(req),
+});
+
 export const uploadLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutos
   max: 20,
@@ -184,6 +204,17 @@ export const pagoLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutos
   max: 30,
   message: { error: "Demasiados intentos de pago, intente más tarde" },
+  standardHeaders: true,
+  keyGenerator: userKeyGenerator,
+  legacyHeaders: false,
+});
+
+// Ocultar una compra de "Mis compras" (DELETE /compras/:id) es una escritura barata y sin
+// terceros: límite propio por usuario para no consumir el cupo de pagoLimiter.
+export const ocultarCompraLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutos
+  max: 60,
+  message: { error: "Demasiadas compras ocultadas, intente más tarde" },
   standardHeaders: true,
   keyGenerator: userKeyGenerator,
   legacyHeaders: false,

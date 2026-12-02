@@ -65,6 +65,25 @@ export const cancelarCompra = async (
   }
 };
 
+// Borrado lógico (ocultar de "Mis compras"): 204 sin cuerpo, también si ya estaba oculta.
+export const ocultarCompra = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const compradorId = req.user?.id;
+    if (!compradorId) {
+      res.status(401).json({ error: "No autorizado" });
+      return;
+    }
+    await compraService.ocultar(req.params.id, compradorId);
+    res.status(204).end();
+  } catch (error) {
+    next(error);
+  }
+};
+
 export const getEstadoPago = async (
   req: Request,
   res: Response,
