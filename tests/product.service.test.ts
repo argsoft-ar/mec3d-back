@@ -586,3 +586,25 @@ describe("productService: generación del preview 3D", () => {
     });
   });
 });
+
+describe("productService.getAll: filtros por defecto", () => {
+  beforeEach(() => {
+    diseno.getAllProductsPaginated.mockResolvedValue({ rows: [], total: 0 });
+  });
+
+  it("sin filtros usa sortBy 'recientes'", async () => {
+    const res = await productService.getAll({ page: 2, limit: 10 });
+    expect(diseno.getAllProductsPaginated).toHaveBeenCalledWith(
+      { sortBy: "recientes" },
+      10,
+      10,
+    );
+    expect(res.meta).toEqual({ page: 2, limit: 10, total: 0, totalPages: 0 });
+  });
+
+  it("con filtros explícitos los pasa sin modificar", async () => {
+    const filtros = { q: "engranaje", sortBy: "price_asc" } as const;
+    await productService.getAll({ page: 1, limit: 5 }, filtros);
+    expect(diseno.getAllProductsPaginated).toHaveBeenCalledWith(filtros, 5, 0);
+  });
+});

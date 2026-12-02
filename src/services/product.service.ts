@@ -249,11 +249,11 @@ export const productService = {
   // (listProductsSchema) y el repositorio los aplica parametrizados con un ORDER BY de whitelist.
   async getAll(
     pagination: PaginationParams,
-    filtros: ProductListFilters = { sortBy: "recientes" },
+    filtros?: ProductListFilters,
   ): Promise<PaginatedResponse<Product>> {
     const offset = (pagination.page - 1) * pagination.limit;
     const { rows, total } = await disenoRepository.getAllProductsPaginated(
-      filtros,
+      filtros ?? { sortBy: "recientes" },
       pagination.limit,
       offset,
     );
