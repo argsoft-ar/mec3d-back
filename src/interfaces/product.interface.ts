@@ -57,3 +57,51 @@ export interface CreateProductDTO {
 
 export type UpdateProductDTO = CreateProductDTO;
 export type PartialUpdateProductDTO = Partial<CreateProductDTO>;
+
+// Orden del listado público (GET /productos). "recientes" es el default.
+export type ProductSortBy =
+  | "recientes"
+  | "price_asc"
+  | "price_desc"
+  | "rating"
+  | "downloads";
+
+// Filtros ya validados (listProductsSchema) del listado público; los ausentes no filtran.
+export interface ProductListFilters {
+  q?: string;
+  categoria?: string;
+  precioMin?: number;
+  precioMax?: number;
+  ratingMin?: number;
+  // Solo los diseños de este diseñador (usuarios.id).
+  disenadorId?: string;
+  sortBy: ProductSortBy;
+}
+
+// Diseñador en respuestas públicas: nunca incluye email ni otros datos privados.
+export interface PublicDesigner extends ProductDesigner {
+  id: string;
+}
+
+// Resumen público de un diseñador, calculado sobre sus diseños activos (no eliminados).
+export interface DesignerResumen {
+  designer: PublicDesigner;
+  totalDisenos: number;
+  totalDescargas: number;
+  // Promedio de rating de sus diseños activos, redondeado a 2 decimales (0 si no hay).
+  ratingPromedio: number;
+}
+
+// Criterio de búsqueda del diseñador para el resumen: por id o por username (sin mayúsculas).
+export type DesignerLookup = { id: string } | { username: string };
+
+// Fila cruda del agregado del resumen (pg devuelve COUNT/SUM/ROUND como string).
+export interface DesignerResumenRow {
+  designer_id: string;
+  designer_name: string | null;
+  designer_tagline: string | null;
+  designer_zona_id: number | null;
+  total_disenos: string | number;
+  total_descargas: string | number;
+  rating_promedio: string | number;
+}

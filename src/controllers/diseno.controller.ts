@@ -1,22 +1,17 @@
 import { Request, Response, NextFunction } from "express";
 import { productService } from "../services/product.service";
-import { PaginationParams } from "../interfaces/pagination.interface";
+import type { ListProductsQuery, PaginationQuery } from "../schemas";
 
+// req.query ya viene parseado por validateSchema(listProductsSchema): tipos y defaults aplicados.
 export const getAllProducts = async (
   req: Request,
   res: Response,
   next: NextFunction,
 ): Promise<void> => {
   try {
-    const pagination: PaginationParams = {
-      page: Number(req.query.page) || 1,
-      limit: Number(req.query.limit) || 12,
-    };
-
-    const categoria =
-      typeof req.query.categoria === "string" ? req.query.categoria : undefined;
-
-    const result = await productService.getAll(pagination, categoria);
+    const { page, limit, ...filtros } =
+      req.query as unknown as ListProductsQuery;
+    const result = await productService.getAll({ page, limit }, filtros);
     res.status(200).json(result);
   } catch (error) {
     next(error);
@@ -148,8 +143,66 @@ export const getMyProducts = async (
       return;
     }
 
-    const products = await productService.getByDesigner(userId);
+    const { page, limit } = req.query as unknown as PaginationQuery;
+    const products = await productService.getByDesigner(userId, {
+      page,
+      limit,
+    });
+    // Incluye archivoUrl de cada diseño (dato del dueño): no debe quedar en caches compartidos.
+    res.set("Cache-Control", "private, no-store");
     res.status(200).json(products);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const getMyProductById = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const userId = req.user?.id;
+
+    if (!userId) {
+      res.status(401).json({ error: "No autorizado" });
+      return;
+    }
+
+    const product = await productService.getOwnById(req.params.id, userId);
+    // Incluye archivoUrl (dato del dueño): no debe quedar en caches compartidos.
+    res.set("Cache-Control", "private, no-store");
+    res.status(200).json(product);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const getDesignerResumen = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const resumen = await productService.getResumenDisenador(
+      req.params.disenadorId,
+    );
+    res.status(200).json(resumen);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const getDesignerResumenPorNombre = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const resumen = await productService.getResumenDisenadorPorNombre(
+      req.params.nombre,
+    );
+    res.status(200).json(resumen);
   } catch (error) {
     next(error);
   }

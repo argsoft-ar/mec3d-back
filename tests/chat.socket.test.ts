@@ -243,4 +243,70 @@ describe("socket join-conversacion: re-chequeo post-join", () => {
     expect(socket.leave).not.toHaveBeenCalled();
     expect(ack).toHaveBeenCalledWith({ ok: true });
   });
+
+  it("con un adapter asíncrono, el re-chequeo espera a que el join termine", async () => {
+    chat.getConOrden.mockResolvedValue(filaConOrden());
+    const { handlers, socket } = conectarSocket(FABRICANTE);
+    let completarJoin: () => void = () => undefined;
+    socket.join.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          completarJoin = resolve;
+        }),
+    );
+    const ack = jest.fn();
+    const enCurso = handlers["join-conversacion"](CONV, ack) as Promise<void>;
+
+    // Mientras el join no se resolvió, solo corrió el chequeo previo.
+    await new Promise((r) => setImmediate(r));
+    expect(socket.join).toHaveBeenCalledWith(CONV);
+    expect(chat.getConOrden).toHaveBeenCalledTimes(1);
+    expect(ack).not.toHaveBeenCalled();
+
+    completarJoin();
+    await enCurso;
+    expect(chat.getConOrden).toHaveBeenCalledTimes(2);
+    expect(ack).toHaveBeenCalledWith({ ok: true });
+  });
+
+  it("con un adapter asíncrono, espera el leave antes de responder", async () => {
+    chat.getConOrden
+      .mockResolvedValueOnce(filaConOrden())
+      .mockResolvedValueOnce(
+        filaConOrden({ cerrada_por_fabricante_en: "2026-01-02T00:00:00.000Z" }),
+      );
+    const { handlers, socket } = conectarSocket(FABRICANTE);
+    socket.join.mockResolvedValue(undefined);
+    let completarLeave: () => void = () => undefined;
+    socket.leave.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          completarLeave = resolve;
+        }),
+    );
+    const ack = jest.fn();
+    const enCurso = handlers["join-conversacion"](CONV, ack) as Promise<void>;
+
+    await new Promise((r) => setImmediate(r));
+    expect(socket.leave).toHaveBeenCalledWith(CONV);
+    expect(ack).not.toHaveBeenCalled();
+
+    completarLeave();
+    await enCurso;
+    expect(ack).toHaveBeenCalledWith({
+      ok: false,
+      error: "No autorizado para esta conversación",
+    });
+  });
+});
+
+describe("socket connection: room personal", () => {
+  beforeAll(() => {
+    initChatSocket({} as HttpServer);
+  });
+
+  it("une al usuario a su room personal (join síncrono o asíncrono)", () => {
+    const { socket } = conectarSocket(COMPRADOR);
+    expect(socket.join).toHaveBeenCalledWith(`user:${COMPRADOR}`);
+  });
 });

@@ -1,10 +1,20 @@
 import pool from "../config/db.config";
 import { CompraRow, TipoCompra } from "../interfaces/pago.interface";
+import {
+  CompraOcultableRow,
+  ESTADOS_COMPRA_OCULTABLES,
+} from "../interfaces/compra.interface";
 import { Db } from "../utils/transaction.util";
 
 const COLUMNAS = `id, id_comprador, id_modelo, id_disenador, material_id, tipo, estado,
   monto_centavos, moneda, fecha, pagada_en, cancelada_en, entrega_confirmada,
   entregado_en, fondos_liberados, fondos_liberados_en`;
+
+// Orden de fabricación que todavía requiere acción (impide ocultar la compra).
+const ORDEN_ACTIVA_SQL = `EXISTS (
+  SELECT 1 FROM ordenes_fabricacion o
+  WHERE o.compra_id = c.id AND o.estado NOT IN ('cancelado', 'rechazado', 'completado')
+)`;
 
 export const compraRepository = {
   async create(
@@ -117,11 +127,40 @@ export const compraRepository = {
         ORDER BY creado_en DESC
         LIMIT 1
       ) orden ON true
-      WHERE c.id_comprador = $1 AND c.estado <> 'cancelada'
+      WHERE c.id_comprador = $1 AND c.estado <> 'cancelada' AND c.oculta_en IS NULL
       ORDER BY c.fecha DESC;
     `;
     const result = await pool.query(query, [compradorId]);
     return result.rows;
+  },
+
+  // Oculta la compra de "Mis compras" con un único UPDATE guardado (dueño + estado ocultable +
+  // sin orden activa + no oculta todavía): sin ventana entre chequeo y escritura. true si la ocultó.
+  async ocultar(compraId: string, compradorId: string): Promise<boolean> {
+    const result = await pool.query(
+      `UPDATE compras c SET oculta_en = now()
+       WHERE c.id = $1 AND c.id_comprador = $2
+         AND c.oculta_en IS NULL
+         AND c.estado = ANY($3::text[])
+         AND NOT ${ORDEN_ACTIVA_SQL}
+       RETURNING c.id;`,
+      [compraId, compradorId, ESTADOS_COMPRA_OCULTABLES],
+    );
+    return (result.rowCount ?? 0) > 0;
+  },
+
+  // Diagnóstico cuando ocultar() no afectó filas: null si no existe o no es del comprador.
+  async getParaOcultar(
+    compraId: string,
+    compradorId: string,
+  ): Promise<CompraOcultableRow | null> {
+    const result = await pool.query<CompraOcultableRow>(
+      `SELECT c.estado, c.oculta_en, ${ORDEN_ACTIVA_SQL} AS orden_activa
+       FROM compras c
+       WHERE c.id = $1 AND c.id_comprador = $2;`,
+      [compraId, compradorId],
+    );
+    return result.rows[0] ?? null;
   },
 
   // El archivo debe seguir siendo descargable por el comprador aunque el diseño haya

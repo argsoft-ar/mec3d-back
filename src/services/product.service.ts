@@ -7,9 +7,13 @@ import { Db, withTransaction } from "../utils/transaction.util";
 import type { UploadTipo } from "../interfaces/upload.interface";
 import {
   Product,
+  ProductDesigner,
   CreateProductDTO,
   UpdateProductDTO,
   PartialUpdateProductDTO,
+  ProductListFilters,
+  DesignerResumen,
+  DesignerResumenRow,
 } from "../interfaces/product.interface";
 import {
   PaginationParams,
@@ -184,9 +188,6 @@ export async function verificarUploadsPropios(
  * Mapea una fila de la BD (snake_case) a la interfaz Product (camelCase)
  */
 function mapRowToProduct(row: any): Product {
-  const name = row.designer_name || "Anónimo";
-  const initials = name.substring(0, 2).toUpperCase();
-
   return {
     id: row.id,
     designerId: row.designer_id,
@@ -204,39 +205,59 @@ function mapRowToProduct(row: any): Product {
     materiales: row.materiales_nombres ?? [],
     archivoUrl: row.archivo_url || undefined,
     specs: row.especificaciones || null,
-    designer: {
-      name,
-      initials,
-      tagline: row.designer_tagline || "Diseñador 3D",
-      zonaId: row.designer_zona_id ?? null,
-    },
+    designer: mapDesigner(row),
+  };
+}
+
+// Única derivación del diseñador público (Product.designer y resumen): mismo nombre/iniciales.
+function mapDesigner(row: {
+  designer_name?: string | null;
+  designer_tagline?: string | null;
+  designer_zona_id?: number | null;
+}): ProductDesigner {
+  const name = row.designer_name || "Anónimo";
+  return {
+    name,
+    initials: name.substring(0, 2).toUpperCase(),
+    tagline: row.designer_tagline || "Diseñador 3D",
+    zonaId: row.designer_zona_id ?? null,
+  };
+}
+
+function mapResumen(row: DesignerResumenRow): DesignerResumen {
+  return {
+    designer: { id: row.designer_id, ...mapDesigner(row) },
+    totalDisenos: Number(row.total_disenos) || 0,
+    totalDescargas: Number(row.total_descargas) || 0,
+    ratingPromedio: Number(row.rating_promedio) || 0,
+  };
+}
+
+function paginar<T>(
+  data: T[],
+  total: number,
+  { page, limit }: PaginationParams,
+): PaginatedResponse<T> {
+  return {
+    data,
+    meta: { page, limit, total, totalPages: Math.ceil(total / limit) },
   };
 }
 
 export const productService = {
+  // Listado público con búsqueda, filtros y orden: los filtros llegan validados
+  // (listProductsSchema) y el repositorio los aplica parametrizados con un ORDER BY de whitelist.
   async getAll(
     pagination: PaginationParams,
-    categoria?: string,
+    filtros?: ProductListFilters,
   ): Promise<PaginatedResponse<Product>> {
-    const { page, limit } = pagination;
-    const offset = (page - 1) * limit;
-
+    const offset = (pagination.page - 1) * pagination.limit;
     const { rows, total } = await disenoRepository.getAllProductsPaginated(
-      limit,
+      filtros ?? { sortBy: "recientes" },
+      pagination.limit,
       offset,
-      categoria,
     );
-    const products = rows.map(mapRowToProduct);
-
-    return {
-      data: products,
-      meta: {
-        page,
-        limit,
-        total,
-        totalPages: Math.ceil(total / limit),
-      },
-    };
+    return paginar(rows.map(mapRowToProduct), total, pagination);
   },
 
   // archivoUrl solo se incluye para el dueño (respuestas de create/update/patch).
@@ -256,6 +277,41 @@ export const productService = {
       throw new NotFoundError("Producto no encontrado");
     }
     return product;
+  },
+
+  // Un diseño propio (formulario de edición): incluye archivoUrl. Inexistente, eliminado o
+  // ajeno responden igual (404) para no revelar la existencia de diseños de otros.
+  async getOwnById(id: string, userId: string): Promise<Product> {
+    const row = await disenoRepository.getByIdWithDesigner(id, {
+      incluirArchivo: true,
+      disenadorId: userId,
+    });
+    if (!row) {
+      throw new NotFoundError("Producto no encontrado");
+    }
+    return mapRowToProduct(row);
+  },
+
+  // Resumen público del diseñador (perfil y ficha del producto). 404 si el usuario no existe
+  // o no tiene diseños activos.
+  async getResumenDisenador(disenadorId: string): Promise<DesignerResumen> {
+    const row = await disenoRepository.getResumenDisenador({ id: disenadorId });
+    if (!row) {
+      throw new NotFoundError("Diseñador no encontrado");
+    }
+    return mapResumen(row);
+  },
+
+  // Igual que getResumenDisenador pero por el nombre público (username, sin distinguir
+  // mayúsculas). Los diseñadores sin username se muestran como "Anónimo" y no son buscables.
+  async getResumenDisenadorPorNombre(nombre: string): Promise<DesignerResumen> {
+    const row = await disenoRepository.getResumenDisenador({
+      username: nombre,
+    });
+    if (!row) {
+      throw new NotFoundError("Diseñador no encontrado");
+    }
+    return mapResumen(row);
   },
 
   // URL firmada de vida corta para el preview 3D: dueño, comprador con compra pagada o
@@ -281,9 +337,17 @@ export const productService = {
     return archivoService.firmarPreview(fila.preview_url);
   },
 
-  async getByDesigner(designerId: string): Promise<Product[]> {
-    const rows = await disenoRepository.getByDesigner(designerId);
-    return rows.map(mapRowToProduct);
+  async getByDesigner(
+    designerId: string,
+    pagination: PaginationParams,
+  ): Promise<PaginatedResponse<Product>> {
+    const offset = (pagination.page - 1) * pagination.limit;
+    const { rows, total } = await disenoRepository.getByDesigner(
+      designerId,
+      pagination.limit,
+      offset,
+    );
+    return paginar(rows.map(mapRowToProduct), total, pagination);
   },
 
   async create(data: CreateProductDTO, userId: string): Promise<Product> {

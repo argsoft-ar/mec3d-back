@@ -264,6 +264,9 @@ const modelFileFilter = (
 export const uploadModelMiddleware = multer({
   storage: boundedMemoryStorage,
   limits: {
+    // 10 MB: requisito de negocio (modelos STL/3MF/STEP reales). La memoria queda acotada:
+    // uploadConcurrencyLimiter (antes de multer) limita las subidas simultáneas por usuario y
+    // global, y boundedMemoryStorage corta apenas se supera el límite del tipo de archivo.
     fileSize: MAX_MODEL_SIZE_BYTES,
     files: 1,
     fields: 5,

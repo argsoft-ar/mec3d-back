@@ -1,10 +1,138 @@
 import {
   createProductSchema,
   partialUpdateProductSchema,
+  listProductsSchema,
+  disenadorIdParamSchema,
+  nombreDisenadorParamSchema,
   MAX_PRINT_HOURS,
   MAX_PRECIO_BASE,
   MAX_PESO_GRAMOS,
 } from "../src/schemas/diseno.schema";
+
+const UUID = "3f2b8f0e-6c1a-4b7e-9d52-0a1b2c3d4e5f";
+
+describe("listProductsSchema: q", () => {
+  const parse = (q: string) => listProductsSchema.safeParse({ query: { q } });
+
+  it.each(["", "   ", "\t"])("vacío o solo espacios (%j) equivale a ausente", (q) => {
+    const r = parse(q);
+    expect(r.success).toBe(true);
+    expect(r.data?.query.q).toBeUndefined();
+  });
+
+  it.each(["a", " a ", "ñ", "😀", "\uFF05"])(
+    "rechaza %j: menos de 2 caracteres tras normalizar y recortar",
+    (q) => {
+      const r = parse(q);
+      expect(r.success).toBe(false);
+      expect(r.error?.issues[0].path.join(".")).toBe("query.q");
+      expect(r.error?.issues[0].message).toBe("q debe tener al menos 2 caracteres");
+    },
+  );
+
+  it("acepta 2 caracteres y recorta", () => {
+    const r = parse("  ab ");
+    expect(r.success).toBe(true);
+    expect(r.data?.query.q).toBe("ab");
+  });
+
+  it("aplica NFKC: las variantes de compatibilidad de los comodines pasan a ASCII (no se escapan acá)", () => {
+    const r = parse("\uFF05\uFF3F\uFF3C\uFE6A\uFE68 ＡＢ");
+    expect(r.success).toBe(true);
+    expect(r.data?.query.q).toBe("%_\\%\\ AB");
+  });
+
+  it("NFKC + trim antes de medir: espacio ideográfico se recorta", () => {
+    expect(parse("\u3000a\u3000").success).toBe(false);
+    expect(parse("\u3000ab\u3000").data?.query.q).toBe("ab");
+  });
+
+  it("máximo 100 caracteres, medido después de normalizar", () => {
+    expect(parse("a".repeat(100)).success).toBe(true);
+    expect(parse("a".repeat(101)).success).toBe(false);
+    // U+FDFA se expande a 18 caracteres con NFKC.
+    const expandido = parse("\uFDFA".repeat(6));
+    expect(expandido.success).toBe(false);
+    expect(expandido.error?.issues[0].path.join(".")).toBe("query.q");
+  });
+
+  it("rechaza q repetido (array)", () => {
+    const r = listProductsSchema.safeParse({ query: { q: ["ab", "cd"] } });
+    expect(r.success).toBe(false);
+  });
+});
+
+describe("listProductsSchema: disenadorId", () => {
+  const q = (query: Record<string, string>) =>
+    listProductsSchema.safeParse({ query });
+
+  it("es opcional; vacío o solo espacios equivale a ausente", () => {
+    const casos: Record<string, string>[] = [
+      {},
+      { disenadorId: "" },
+      { disenadorId: "   " },
+    ];
+    for (const query of casos) {
+      const r = q(query);
+      expect(r.success).toBe(true);
+      expect(r.data?.query.disenadorId).toBeUndefined();
+    }
+  });
+
+  it("acepta un UUID (recortado) y se combina con otros filtros", () => {
+    const r = q({ disenadorId: ` ${UUID} `, categoria: "Autos", ratingMin: "4" });
+    expect(r.success).toBe(true);
+    expect(r.data?.query).toMatchObject({
+      disenadorId: UUID,
+      categoria: "Autos",
+      ratingMin: 4,
+      sortBy: "recientes",
+    });
+  });
+
+  it.each(["123", "no-es-uuid", "' OR 1=1 --", `${UUID}x`])(
+    "rechaza disenadorId %s",
+    (disenadorId) => {
+      const r = q({ disenadorId });
+      expect(r.success).toBe(false);
+      expect(r.error?.issues[0].path.join(".")).toBe("query.disenadorId");
+    },
+  );
+});
+
+describe("disenadorIdParamSchema", () => {
+  it("acepta un UUID y rechaza otro valor", () => {
+    expect(
+      disenadorIdParamSchema.safeParse({ params: { disenadorId: UUID } })
+        .success,
+    ).toBe(true);
+    expect(
+      disenadorIdParamSchema.safeParse({ params: { disenadorId: "abc" } })
+        .success,
+    ).toBe(false);
+  });
+});
+
+describe("nombreDisenadorParamSchema", () => {
+  const p = (nombre: string) =>
+    nombreDisenadorParamSchema.safeParse({ params: { nombre } });
+
+  it("recorta y conserva mayúsculas (la comparación es case-insensitive en SQL)", () => {
+    expect(p("  Ana_3D ").data?.params.nombre).toBe("Ana_3D");
+  });
+
+  it("acepta hasta 30 caracteres", () => {
+    expect(p("a".repeat(30)).success).toBe(true);
+  });
+
+  it.each([
+    ["vacío", ""],
+    ["solo espacios", "   "],
+    ["más de 30", "a".repeat(31)],
+  ])("rechaza %s", (_n, nombre) => {
+    expect(p(nombre).success).toBe(false);
+  });
+});
 
 const validBody = {
   titulo: "Engranaje",
