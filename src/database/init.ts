@@ -5,6 +5,7 @@ import {
   CATEGORIAS_NOMBRE_LOWER_INDEX_SQL,
   COMPRA_DESCARGA_ACTIVA_INDEX_SQL,
   CONVERSACION_LECTURAS_SQL,
+  DISENOS_LISTADO_INDEXES_SQL,
   LEDGER_TRIGGER_SQL,
   PREVIEW_URL_CHECK_SQL,
   SCHEMA_MIGRATIONS_DDL,
@@ -166,7 +167,10 @@ export const SCHEMA_SQL = `
   CREATE INDEX idx_disenos_disenador ON disenos (disenador_id);
   CREATE INDEX idx_disenos_categoria ON disenos (categoria_id);
   CREATE INDEX idx_disenos_tecnologia ON disenos (tecnologia_id);
-  CREATE INDEX idx_disenos_activos ON disenos (creado_en DESC) WHERE eliminado_en IS NULL;
+  -- Listado público: extensiones (pg_trgm, unaccent) -> f_unaccent -> índices de trigramas sobre
+  -- lower(f_unaccent(col)) para la búsqueda sin tildes, un índice por cada orden de sortBy y
+  -- idx_disenos_activos_disenador (parcial, por diseñador; migración 14).
+  ${DISENOS_LISTADO_INDEXES_SQL}
 
   -- Un diseño es compatible con varios materiales, todos de la tecnología del diseño
   -- (esa regla se valida en el service).
@@ -206,6 +210,8 @@ export const SCHEMA_SQL = `
     entregado_en TIMESTAMP NULL,
     fondos_liberados BOOLEAN NOT NULL DEFAULT false,
     fondos_liberados_en TIMESTAMP NULL,
+    -- Ocultada por el comprador en "Mis compras" (solo reembolsadas/canceladas sin orden activa).
+    oculta_en TIMESTAMPTZ NULL,
     CONSTRAINT fk_compra_comprador FOREIGN KEY (id_comprador) REFERENCES usuarios(id),
     CONSTRAINT fk_compra_modelo FOREIGN KEY (id_modelo) REFERENCES disenos(id),
     CONSTRAINT fk_compra_disenador FOREIGN KEY (id_disenador) REFERENCES usuarios(id),

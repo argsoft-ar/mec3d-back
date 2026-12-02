@@ -16,6 +16,9 @@ import { parseAllowedOrigins } from "./utils/cors-origins.util";
 // Inicializar Express
 const app: Application = express();
 
+// Tope de body para JSON/urlencoded (S5693): exportado para tests.
+export const JSON_BODY_LIMIT = "100kb";
+
 // Render (y cualquier PaaS) termina TLS en un proxy: sin esto req.ip es la IP del proxy y
 // todos los clientes comparten el mismo bucket de rate limit. Configurable con TRUST_PROXY
 // (ver env.config) para el salto extra del proxy /api/* de Vercel.
@@ -42,8 +45,10 @@ app.use(
 app.use("/api/v1/webhooks", webhookRoutes);
 
 app.use(cookieParser()); // Sesión en cookie HttpOnly (mec3d_session)
-app.use(express.json()); // Parsea requests entrantes con payloads JSON
-app.use(express.urlencoded({ extended: true })); // Parsea payloads URL-encoded
+// Límite explícito (igual al default de body-parser): ningún endpoint JSON necesita más; los
+// archivos van por multipart (multer) con sus propios límites.
+app.use(express.json({ limit: JSON_BODY_LIMIT })); // Parsea requests entrantes con payloads JSON
+app.use(express.urlencoded({ extended: true, limit: JSON_BODY_LIMIT })); // Parsea payloads URL-encoded
 
 // CSRF: POST/PUT/PATCH/DELETE exigen Origin (o Referer) dentro de la allowlist de CORS
 app.use(

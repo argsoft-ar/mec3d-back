@@ -13,7 +13,7 @@ function quitarEtiquetas(s: string): string {
   }
   return resultado + s.slice(i);
 }
-
+
 // Texto plano para notificaciones/mensajes de sistema: sin etiquetas HTML ni caracteres de control.
 export function aTextoPlano(valor: string, max?: number): string {
   const limpio = quitarEtiquetas(valor)

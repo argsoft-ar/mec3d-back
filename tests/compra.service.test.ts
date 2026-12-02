@@ -11,6 +11,8 @@ jest.mock("../src/repositories/compra.repository", () => ({
     create: jest.fn(),
     lockCompraDescarga: jest.fn(),
     getCompraDescargaExistente: jest.fn(),
+    ocultar: jest.fn(),
+    getParaOcultar: jest.fn(),
   },
 }));
 jest.mock("../src/services/catalogo.service", () => ({
@@ -214,6 +216,65 @@ describe("compraService.estadoDescarga", () => {
     expect(compras.getCompraDescargaExistente).toHaveBeenCalledWith(
       COMPRADOR,
       DISENO_ID,
+    );
+  });
+});
+
+describe("compraService.ocultar (borrado lógico del comprador)", () => {
+  const COMPRA = "2a2b8f0e-6c1a-4b7e-9d52-0a1b2c3d4e5f";
+  const diag = (extra: Record<string, unknown> = {}) => ({
+    estado: "reembolsada",
+    oculta_en: null,
+    orden_activa: false,
+    ...extra,
+  });
+
+  it("éxito: el UPDATE guardado oculta la compra y no hace lecturas extra", async () => {
+    compras.ocultar.mockResolvedValue(true);
+    await expect(
+      compraService.ocultar(COMPRA, COMPRADOR),
+    ).resolves.toBeUndefined();
+    expect(compras.ocultar).toHaveBeenCalledWith(COMPRA, COMPRADOR);
+    expect(compras.getParaOcultar).not.toHaveBeenCalled();
+  });
+
+  it("compra inexistente o de otro usuario: 404 (sin revelar que existe)", async () => {
+    compras.ocultar.mockResolvedValue(false);
+    compras.getParaOcultar.mockResolvedValue(null);
+    await expect(
+      compraService.ocultar(COMPRA, COMPRADOR),
+    ).rejects.toMatchObject({ statusCode: 404 });
+    expect(compras.getParaOcultar).toHaveBeenCalledWith(COMPRA, COMPRADOR);
+  });
+
+  it("idempotente: si ya estaba oculta resuelve sin error", async () => {
+    compras.ocultar.mockResolvedValue(false);
+    compras.getParaOcultar.mockResolvedValue(
+      diag({ oculta_en: "2026-11-30T10:00:00Z" }) as never,
+    );
+    await expect(
+      compraService.ocultar(COMPRA, COMPRADOR),
+    ).resolves.toBeUndefined();
+  });
+
+  it.each(["pendiente_pago", "pagada", "completada"])(
+    "estado %s: 409 COMPRA_NO_OCULTABLE",
+    async (estado) => {
+      compras.ocultar.mockResolvedValue(false);
+      compras.getParaOcultar.mockResolvedValue(diag({ estado }) as never);
+      await expect(
+        compraService.ocultar(COMPRA, COMPRADOR),
+      ).rejects.toMatchObject({ statusCode: 409, code: "COMPRA_NO_OCULTABLE" });
+    },
+  );
+
+  it("con una orden de fabricación activa: 409 COMPRA_NO_OCULTABLE", async () => {
+    compras.ocultar.mockResolvedValue(false);
+    compras.getParaOcultar.mockResolvedValue(
+      diag({ estado: "cancelada", orden_activa: true }) as never,
+    );
+    await expect(compraService.ocultar(COMPRA, COMPRADOR)).rejects.toThrow(
+      /orden de fabricación en curso/,
     );
   });
 });

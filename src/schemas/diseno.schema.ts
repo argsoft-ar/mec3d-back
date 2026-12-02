@@ -7,6 +7,7 @@ import {
   validarArchivoSegunCategoria,
 } from "../utils/plano.util";
 import { quitarBarrasFinales } from "../utils/url.util";
+import type { ProductSortBy } from "../interfaces/product.interface";
 
 export type AssetKind = "archivo" | "imagen";
 
@@ -284,9 +285,117 @@ export const partialUpdateProductSchema = z.object({
   body: productFieldsSchema.partial(),
 });
 
-// Listado de productos: paginación + categoria opcional (filtro por nombre del catálogo)
+// Listado de productos: paginación + búsqueda, filtros y orden (GET /productos).
+export const PRODUCT_SORT_BY = [
+  "recientes",
+  "price_asc",
+  "price_desc",
+  "rating",
+  "downloads",
+] as const satisfies readonly ProductSortBy[];
+
+// Query string numérico opcional: "" equivale a ausente.
+const numeroQueryOpcional = (regex: RegExp, mensaje: string) =>
+  z
+    .string()
+    .trim()
+    .regex(regex, mensaje)
+    .optional()
+    .transform((v) => (v ? Number(v) : undefined));
+
+// Precio en pesos, como disenos.precio_base DECIMAL(10,2): hasta 8 enteros y 2 decimales.
+const precioQuery = (campo: string) =>
+  numeroQueryOpcional(
+    /^(\d{1,8}(\.\d{1,2})?)?$/,
+    `${campo} debe ser un número no negativo (hasta 2 decimales)`,
+  );
+
+export const MIN_Q_BUSQUEDA = 2;
+export const MAX_Q_BUSQUEDA = 100;
+
 export const listProductsSchema = z.object({
-  query: paginationSchema.shape.query.extend({
-    categoria: z.string().trim().min(1).max(100).optional(),
+  query: paginationSchema.shape.query
+    .extend({
+      // Búsqueda libre en título y descripción; vacío (o solo espacios) se ignora. NFKC como
+      // defensa en profundidad (pliega ％ ＿ ＼ y otras variantes de compatibilidad antes de llegar
+      // al SQL, que igual escapa los comodines después de normalizar). Mínimo 2 caracteres (code
+      // points) tras normalizar y recortar: términos más cortos no aprovechan los índices de trigramas.
+      q: z
+        .string()
+        .optional()
+        .transform((v) => v?.normalize("NFKC").trim() || undefined)
+        .pipe(
+          z
+            .string()
+            .max(MAX_Q_BUSQUEDA, `q no puede superar los ${MAX_Q_BUSQUEDA} caracteres`)
+            .refine(
+              (v) => Array.from(v).length >= MIN_Q_BUSQUEDA,
+              `q debe tener al menos ${MIN_Q_BUSQUEDA} caracteres`,
+            )
+            .optional(),
+        ),
+      categoria: z.string().trim().min(1).max(100).optional(),
+      precioMin: precioQuery("precioMin"),
+      precioMax: precioQuery("precioMax"),
+      ratingMin: numeroQueryOpcional(
+        /^(\d(\.\d{1,2})?)?$/,
+        "ratingMin debe ser un número entre 0 y 5",
+      ).refine(
+        (n) => n === undefined || n <= 5,
+        "ratingMin debe ser un número entre 0 y 5",
+      ),
+      // Solo los diseños de ese diseñador (perfil público). Vacío equivale a ausente.
+      disenadorId: z
+        .string()
+        .trim()
+        .optional()
+        .transform((v) => (v ? v : undefined))
+        .pipe(z.string().uuid("disenadorId debe ser un UUID válido").optional()),
+      sortBy: z
+        .enum(PRODUCT_SORT_BY, {
+          error: `sortBy debe ser uno de: ${PRODUCT_SORT_BY.join(", ")}`,
+        })
+        .default("recientes"),
+    })
+    .superRefine((q, ctx) => {
+      if (
+        q.precioMin !== undefined &&
+        q.precioMax !== undefined &&
+        q.precioMin > q.precioMax
+      ) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["precioMax"],
+          message: "precioMax debe ser mayor o igual a precioMin",
+        });
+      }
+    }),
+});
+
+export type ListProductsQuery = z.infer<typeof listProductsSchema>["query"];
+
+// GET /productos/disenadores/:disenadorId/resumen
+export const disenadorIdParamSchema = z.object({
+  params: z.object({
+    disenadorId: z.string().uuid("disenadorId debe ser un UUID válido"),
+  }),
+});
+
+// Tope de usuarios.username (VARCHAR(30)).
+export const MAX_NOMBRE_DISENADOR = 30;
+
+// GET /productos/disenadores/por-nombre/:nombre/resumen. El nombre público del diseñador es su
+// username; se valida solo longitud (la comparación es case-insensitive y parametrizada) para
+// no rechazar usernames legacy que no cumplan el formato actual.
+export const nombreDisenadorParamSchema = z.object({
+  params: z.object({
+    nombre: z
+      .string()
+      .trim()
+      .min(1, "El nombre del diseñador es requerido")
+      .max(
+        MAX_NOMBRE_DISENADOR,
+        `El nombre del diseñador no puede superar ${MAX_NOMBRE_DISENADOR} caracteres`,
+      ),
   }),
 });

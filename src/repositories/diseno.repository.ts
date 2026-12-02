@@ -1,5 +1,11 @@
 import pool from "../config/db.config";
 import { Db, withTransaction } from "../utils/transaction.util";
+import type {
+  DesignerLookup,
+  DesignerResumenRow,
+  ProductListFilters,
+  ProductSortBy,
+} from "../interfaces/product.interface";
 
 const COLUMN_MAP: Record<string, string> = {
   imagenUrl: "imagen_url",
@@ -94,24 +100,134 @@ async function replaceMateriales(
   );
 }
 
+// Whitelist de ORDER BY del listado (sortBy nunca se interpola): cada orden lleva d.id como
+// desempate para paginar de forma determinista y coincide con un índice de
+// DISENOS_ORDEN_INDEXES_SQL (migrations.ts).
+export const ORDEN_LISTADO: Readonly<Record<ProductSortBy, string>> = {
+  recientes: "d.creado_en DESC, d.id DESC",
+  price_asc: "d.precio_base ASC, d.id ASC",
+  price_desc: "d.precio_base DESC, d.id DESC",
+  rating: "d.rating DESC NULLS LAST, d.id DESC",
+  downloads: "d.descargas DESC NULLS LAST, d.id DESC",
+};
+
+function ordenListado(sortBy: string | undefined): string {
+  return sortBy !== undefined && Object.hasOwn(ORDEN_LISTADO, sortBy)
+    ? ORDEN_LISTADO[sortBy as ProductSortBy]
+    : ORDEN_LISTADO.recientes;
+}
+
+// Búsqueda por subcadena sin distinguir mayúsculas ni tildes. La columna usa exactamente la
+// expresión de los GIN de trigramas (lower(public.f_unaccent(col)), migración 13). El término
+// llega crudo como parámetro y los comodines de LIKE (\, % y _) se escapan en SQL DESPUÉS de
+// normalizar: unaccent convierte variantes Unicode (％ ﹪ ＿ ＼ ﹨ ∖) en %, _ y \, así que
+// escapar antes (en Node) los dejaría reintroducirse. El \ se escapa primero para no duplicar
+// los escapes de % y _. Literales E'...' para que el \ no dependa de standard_conforming_strings.
+// El patrón es inmutable sobre un parámetro, así que el planner puede usar el índice.
+const ESCAPE_LIKE = "E'\\\\'"; // SQL: E'\\' (una barra invertida)
+
+function patronBusqueda(p: string): string {
+  const normalizado = `lower(public.f_unaccent(${p}))`;
+  const escapado =
+    `replace(replace(replace(${normalizado}, E'\\\\', E'\\\\\\\\'), ` +
+    `'%', E'\\\\%'), '_', E'\\\\_')`;
+  return `('%' || ${escapado} || '%')`;
+}
+
+function condicionBusqueda(p: string): string {
+  const patron = patronBusqueda(p);
+  return (
+    `(lower(public.f_unaccent(d.titulo)) LIKE ${patron} ESCAPE ${ESCAPE_LIKE}` +
+    ` OR lower(public.f_unaccent(d.descripcion)) LIKE ${patron} ESCAPE ${ESCAPE_LIKE})`
+  );
+}
+
+// WHERE del listado público sobre `disenos d`. Los valores van siempre como parámetros ($n).
+function construirFiltrosListado(filtros: ProductListFilters): {
+  condiciones: string[];
+  valores: (string | number)[];
+} {
+  const condiciones = ["d.eliminado_en IS NULL"];
+  const valores: (string | number)[] = [];
+  const param = (valor: string | number): string => {
+    valores.push(valor);
+    return `$${valores.length}`;
+  };
+
+  if (filtros.q) {
+    condiciones.push(condicionBusqueda(param(filtros.q)));
+  }
+  if (filtros.categoria) {
+    // Mismo criterio que el catálogo (lower(nombre), único por uq_categorias_nombre_lower).
+    condiciones.push(
+      `d.categoria_id = (SELECT id FROM categorias WHERE lower(nombre) = lower(${param(filtros.categoria)}))`,
+    );
+  }
+  if (filtros.precioMin !== undefined) {
+    condiciones.push(`d.precio_base >= ${param(filtros.precioMin)}::numeric`);
+  }
+  if (filtros.precioMax !== undefined) {
+    condiciones.push(`d.precio_base <= ${param(filtros.precioMax)}::numeric`);
+  }
+  if (filtros.ratingMin !== undefined) {
+    condiciones.push(`d.rating >= ${param(filtros.ratingMin)}::numeric`);
+  }
+  if (filtros.disenadorId) {
+    // Resuelto por idx_disenos_activos_disenador (parcial, migración 14).
+    condiciones.push(`d.disenador_id = ${param(filtros.disenadorId)}::uuid`);
+  }
+  return { condiciones, valores };
+}
+
+// WHERE de usuarios del resumen público. Criterio cerrado (nunca se interpola input):
+// por id, o por username sin distinguir mayúsculas (lo resuelve uq_usuarios_username_lower).
+function criterioDisenador(lookup: DesignerLookup): {
+  where: string;
+  valor: string;
+} {
+  return "id" in lookup
+    ? { where: "u.id = $1::uuid", valor: lookup.id }
+    : { where: "lower(u.username) = lower($1)", valor: lookup.username };
+}
+
+// Total de un listado paginado con COUNT(*) OVER(): viene en cada fila. Una página vacía no
+// trae filas, así que solo en ese caso (y fuera de la primera página) se cuenta aparte.
+async function totalDePagina(
+  rows: { total_count?: string | number }[],
+  offset: number,
+  countQuery: string,
+  valores: unknown[],
+): Promise<number> {
+  if (rows.length > 0) return Number(rows[0].total_count);
+  if (offset === 0) return 0;
+  const result = await pool.query<{ total_count: string }>(countQuery, valores);
+  return Number(result.rows[0]?.total_count ?? 0);
+}
+
 export const disenoRepository = {
-  // Listado público: NO incluye archivo_url (el archivo de pago no se expone).
+  // Listado público: NO incluye archivo_url (el archivo de pago no se expone). Una sola consulta:
+  // el CTE pagina sobre `disenos` (filtros + orden + COUNT(*) OVER()) y recién después se unen
+  // diseñador/categoría/tecnología y se calculan los materiales, solo para las filas de la página.
   async getAllProductsPaginated(
+    filtros: ProductListFilters,
     limit: number,
     offset: number,
-    categoria?: string,
   ): Promise<{ rows: any[]; total: number }> {
-    const countQuery = categoria
-      ? `SELECT COUNT(*) FROM disenos d LEFT JOIN categorias c ON d.categoria_id = c.id WHERE c.nombre = $1 AND d.eliminado_en IS NULL`
-      : `SELECT COUNT(*) FROM disenos WHERE eliminado_en IS NULL;`;
-    const countResult = await pool.query(
-      countQuery,
-      categoria ? [categoria] : [],
-    );
-    const total = Number.parseInt(countResult.rows[0].count, 10);
+    const { condiciones, valores } = construirFiltrosListado(filtros);
+    const where = condiciones.join(" AND ");
+    const orden = ordenListado(filtros.sortBy);
+    const pLimit = valores.length + 1;
 
     const query = `
+      WITH pagina AS (
+        SELECT d.id, COUNT(*) OVER() AS total_count
+        FROM disenos d
+        WHERE ${where}
+        ORDER BY ${orden}
+        LIMIT $${pLimit} OFFSET $${pLimit + 1}
+      )
       SELECT
+        p.total_count,
         d.id, d.titulo, d.descripcion, d.imagen_url, d.rating,
         d.review_count, d.descargas, d.precio_base, d.peso_gramos, d.formato, d.especificaciones,
         u.id AS designer_id,
@@ -120,28 +236,36 @@ export const disenoRepository = {
         ${DESIGNER_NAME_COLUMN},
         c.nombre AS categoria_nombre,
         ${TECNOLOGIA_MATERIALES_COLUMNS}
-      FROM disenos d
+      FROM pagina p
+      JOIN disenos d ON d.id = p.id
       JOIN usuarios u ON d.disenador_id = u.id
       LEFT JOIN categorias c ON d.categoria_id = c.id
       LEFT JOIN tecnologias t ON t.id = d.tecnologia_id
-      WHERE d.eliminado_en IS NULL
-      ${categoria ? "AND c.nombre = $3" : ""}
-      ORDER BY d.creado_en DESC
-      LIMIT $1 OFFSET $2;
+      ORDER BY ${orden};
     `;
-    const values: (number | string)[] = [limit, offset];
-    if (categoria) {
-      values.push(categoria);
-    }
-    const result = await pool.query(query, values);
+    const result = await pool.query(query, [...valores, limit, offset]);
+    const total = await totalDePagina(
+      result.rows,
+      offset,
+      `SELECT COUNT(*) AS total_count FROM disenos d WHERE ${where};`,
+      valores,
+    );
     return { rows: result.rows, total };
   },
 
-  // archivo_url solo se selecciona para el dueño (respuestas de create/update); nunca en lecturas públicas.
+  // archivo_url solo se selecciona para el dueño (respuestas de create/update y
+  // GET /mis-disenos/:id); nunca en lecturas públicas. Con `disenadorId` además exige que el
+  // diseño sea de ese usuario (un diseño ajeno se ve igual que uno inexistente).
   async getByIdWithDesigner(
     id: string,
-    opts: { incluirArchivo?: boolean } = {},
+    opts: { incluirArchivo?: boolean; disenadorId?: string } = {},
   ) {
+    const params: string[] = [id];
+    let filtroDueno = "";
+    if (opts.disenadorId) {
+      params.push(opts.disenadorId);
+      filtroDueno = " AND d.disenador_id = $2";
+    }
     const query = `
       SELECT
         d.id, d.titulo, d.descripcion, d.imagen_url, ${opts.incluirArchivo ? "d.archivo_url," : ""} d.rating,
@@ -157,9 +281,39 @@ export const disenoRepository = {
       JOIN usuarios u ON d.disenador_id = u.id
       LEFT JOIN categorias c ON d.categoria_id = c.id
       LEFT JOIN tecnologias t ON t.id = d.tecnologia_id
-      WHERE d.id = $1 AND d.eliminado_en IS NULL;
+      WHERE d.id = $1 AND d.eliminado_en IS NULL${filtroDueno};
     `;
-    const result = await pool.query(query, [id]);
+    const result = await pool.query(query, params);
+    return result.rows[0] ?? null;
+  },
+
+  // Resumen público del diseñador en una sola consulta agregada sobre sus diseños activos.
+  // El INNER JOIN + GROUP BY hace que un usuario inexistente o sin diseños activos no
+  // devuelva filas (null). Solo selecciona columnas públicas (nunca email ni datos de contacto).
+  // rating_promedio incluye los diseños sin calificar (rating NULL cuenta como 0, igual que en
+  // Product.rating). ORDER BY + LIMIT 1 hace determinista la búsqueda por username aun en una
+  // DB legacy donde uq_usuarios_username_lower no se haya podido crear (migración 3).
+  async getResumenDisenador(
+    lookup: DesignerLookup,
+  ): Promise<DesignerResumenRow | null> {
+    const { where, valor } = criterioDisenador(lookup);
+    const result = await pool.query<DesignerResumenRow>(
+      `SELECT
+         u.id AS designer_id,
+         ${DESIGNER_NAME_COLUMN},
+         u.tagline AS designer_tagline,
+         u.zona_id AS designer_zona_id,
+         COUNT(d.id) AS total_disenos,
+         COALESCE(SUM(COALESCE(d.descargas, 0)), 0) AS total_descargas,
+         COALESCE(ROUND(AVG(COALESCE(d.rating, 0))::numeric, 2), 0) AS rating_promedio
+       FROM usuarios u
+       JOIN disenos d ON d.disenador_id = u.id AND d.eliminado_en IS NULL
+       WHERE ${where}
+       GROUP BY u.id
+       ORDER BY u.creado_en ASC, u.id ASC
+       LIMIT 1;`,
+      [valor],
+    );
     return result.rows[0] ?? null;
   },
 
@@ -494,10 +648,16 @@ export const disenoRepository = {
     return result.rows;
   },
 
-  // Solo para el dueño ("mis diseños"): es el único listado que incluye archivo_url.
-  async getByDesigner(designerId: string) {
+  // Solo para el dueño ("mis diseños"): es el único listado que incluye archivo_url. Paginado,
+  // del más reciente al más viejo (d.id desempata para que las páginas sean deterministas).
+  async getByDesigner(
+    designerId: string,
+    limit: number,
+    offset: number,
+  ): Promise<{ rows: any[]; total: number }> {
     const query = `
       SELECT
+        COUNT(*) OVER() AS total_count,
         d.id, d.titulo, d.descripcion, d.imagen_url, d.archivo_url, d.rating,
         d.review_count, d.descargas, d.precio_base, d.peso_gramos, d.formato, d.especificaciones,
         u.id AS designer_id,
@@ -510,9 +670,18 @@ export const disenoRepository = {
       JOIN usuarios u ON d.disenador_id = u.id
       LEFT JOIN categorias c ON d.categoria_id = c.id
       LEFT JOIN tecnologias t ON t.id = d.tecnologia_id
-      WHERE d.disenador_id = $1 AND d.eliminado_en IS NULL;
+      WHERE d.disenador_id = $1 AND d.eliminado_en IS NULL
+      ORDER BY ${ORDEN_LISTADO.recientes}
+      LIMIT $2 OFFSET $3;
     `;
-    const result = await pool.query(query, [designerId]);
-    return result.rows;
+    const result = await pool.query(query, [designerId, limit, offset]);
+    const total = await totalDePagina(
+      result.rows,
+      offset,
+      `SELECT COUNT(*) AS total_count FROM disenos d
+       WHERE d.disenador_id = $1 AND d.eliminado_en IS NULL;`,
+      [designerId],
+    );
+    return { rows: result.rows, total };
   },
 };

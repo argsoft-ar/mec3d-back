@@ -129,7 +129,9 @@ export function initChatSocket(httpServer: HttpServer): Server {
     // Room personal derivada del JWT; socket.io la abandona sola al desconectar.
     const connUserId = (socket.data.user as TokenPayload | undefined)?.id;
     if (connUserId) {
-      socket.join(salaUsuario(connUserId));
+      // Con el adapter en memoria join es síncrono; con adapters distribuidos no hace falta
+      // esperar: la room personal no se re-chequea.
+      void socket.join(salaUsuario(connUserId));
     }
 
     socket.on(
@@ -157,14 +159,16 @@ export function initChatSocket(httpServer: HttpServer): Server {
           return;
         }
 
-        socket.join(conversacionId);
+        // Se espera el join (Promise con adapters distribuidos) para que el re-chequeo ocurra
+        // realmente después de quedar dentro de la room.
+        await socket.join(conversacionId);
         // Re-chequeo post-join: si el usuario cerró la conversación entre el chequeo y el join,
         // sacarUsuarioDeSala pudo correr antes del join y dejarlo dentro de la room.
         const sigueAutorizado = await chatService
           .puedeUnirse(conversacionId, userId)
           .catch(() => false);
         if (!sigueAutorizado) {
-          socket.leave(conversacionId);
+          await socket.leave(conversacionId);
           callback?.({
             ok: false,
             error: "No autorizado para esta conversación",
