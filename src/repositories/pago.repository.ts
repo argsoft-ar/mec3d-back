@@ -1,11 +1,42 @@
 import pool from "../config/db.config";
+import {
+  EstadoRevisionFiltro,
+  PagoAdminRow,
+  RevisionPagoRow,
+} from "../interfaces/admin.interface";
 import { PagoRow } from "../interfaces/pago.interface";
 import { Db } from "../utils/transaction.util";
 
 const COLUMNAS = `id, compra_id, orden_id, mp_payment_id, mp_preference_id, estado,
   monto_centavos, moneda, mp_status, mp_status_detail, reembolso_pendiente,
   motivo_reembolso, mp_refund_id, aprobado_en, reembolsado_en, revision_admin,
-  revision_motivo, payouts_pagados_al_reembolsar, creado_en, actualizado_en`;
+  revision_motivo, payouts_pagados_al_reembolsar, revision_resuelta_por,
+  revision_resuelta_en, revision_nota, creado_en, actualizado_en`;
+
+// Fila de revisión para el panel admin: pago + compra + emails involucrados (nunca raw).
+const SELECT_REVISION = `
+  SELECT p.id, p.compra_id, p.orden_id, p.estado, p.monto_centavos, p.moneda, p.mp_status,
+         p.reembolso_pendiente, p.revision_motivo, p.payouts_pagados_al_reembolsar,
+         p.revision_resuelta_por, ra.email AS revision_resuelta_por_email,
+         p.revision_resuelta_en, p.revision_nota, p.creado_en, p.actualizado_en,
+         c.estado AS compra_estado, c.tipo AS compra_tipo,
+         c.monto_centavos AS compra_monto_centavos,
+         c.id_comprador AS comprador_id, uc.email AS comprador_email,
+         c.id_disenador AS disenador_id, ud.email AS disenador_email
+  FROM pagos p
+  JOIN compras c ON c.id = p.compra_id
+  JOIN usuarios uc ON uc.id = c.id_comprador
+  JOIN usuarios ud ON ud.id = c.id_disenador
+  LEFT JOIN usuarios ra ON ra.id = p.revision_resuelta_por`;
+
+const FILTRO_REVISION: Record<EstadoRevisionFiltro, string> = {
+  pendientes: "p.revision_admin AND p.revision_resuelta_en IS NULL",
+  resueltas: "p.revision_admin AND p.revision_resuelta_en IS NOT NULL",
+};
+const ORDEN_REVISION: Record<EstadoRevisionFiltro, string> = {
+  pendientes: "p.creado_en ASC, p.id",
+  resueltas: "p.revision_resuelta_en DESC, p.id",
+};
 
 export interface DatosMpPago {
   mpStatus: string | null;
@@ -274,6 +305,9 @@ export const pagoRepository = {
   },
 
   // Marca el pago para revisión de un admin (refund parcial en MP, payouts ya pagados, etc.).
+  // Cada llamada es una anomalía nueva: si la revisión ya estaba resuelta se REABRE (se limpian
+  // quién/cuándo/nota) para que vuelva a la bandeja de pendientes. Preferimos un falso positivo
+  // (el admin la vuelve a cerrar) a perder un segundo refund parcial o un chargeback.
   async marcarRevisionAdmin(
     db: Db,
     id: string,
@@ -284,27 +318,76 @@ export const pagoRepository = {
       `UPDATE pagos
        SET revision_admin = true, revision_motivo = $2,
            payouts_pagados_al_reembolsar = GREATEST(payouts_pagados_al_reembolsar, $3),
+           revision_resuelta_por = NULL, revision_resuelta_en = NULL, revision_nota = NULL,
            actualizado_en = now()
        WHERE id = $1;`,
       [id, motivo, payoutsPagados],
     );
   },
 
-  async listarEnRevision(
+  async listarRevisiones(
+    estado: EstadoRevisionFiltro,
     limit: number,
     offset: number,
-  ): Promise<{ rows: PagoRow[]; total: number }> {
+  ): Promise<{ rows: RevisionPagoRow[]; total: number }> {
+    const filtro = FILTRO_REVISION[estado];
     const [rows, total] = await Promise.all([
-      pool.query<PagoRow>(
-        `SELECT ${COLUMNAS} FROM pagos WHERE revision_admin
-         ORDER BY creado_en ASC, id LIMIT $1 OFFSET $2;`,
+      pool.query<RevisionPagoRow>(
+        `${SELECT_REVISION}
+         WHERE ${filtro}
+         ORDER BY ${ORDEN_REVISION[estado]}
+         LIMIT $1 OFFSET $2;`,
         [limit, offset],
       ),
       pool.query<{ total: string }>(
-        `SELECT COUNT(*) AS total FROM pagos WHERE revision_admin;`,
+        `SELECT COUNT(*) AS total FROM pagos p WHERE ${filtro};`,
       ),
     ]);
     return { rows: rows.rows, total: Number(total.rows[0].total) };
+  },
+
+  async getRevision(id: string, db: Db = pool): Promise<RevisionPagoRow | null> {
+    const result = await db.query<RevisionPagoRow>(
+      `${SELECT_REVISION} WHERE p.id = $1;`,
+      [id],
+    );
+    return result.rows[0] ?? null;
+  },
+
+  // Solo marca la revisión como resuelta (auditoría); nunca toca estado, montos ni el ledger.
+  async resolverRevision(
+    db: Db,
+    id: string,
+    adminId: string,
+    nota: string,
+  ): Promise<boolean> {
+    const result = await db.query(
+      `UPDATE pagos
+       SET revision_resuelta_por = $2, revision_resuelta_en = now(), revision_nota = $3,
+           actualizado_en = now()
+       WHERE id = $1 AND revision_admin AND revision_resuelta_en IS NULL;`,
+      [id, adminId, nota],
+    );
+    return result.rowCount === 1;
+  },
+
+  // Pagos de una compra para el detalle admin: columnas explícitas, nunca raw.
+  async listarPorCompraAdmin(compraId: string): Promise<PagoAdminRow[]> {
+    const result = await pool.query<PagoAdminRow>(
+      `SELECT p.id, p.orden_id, p.mp_payment_id, p.mp_preference_id, p.estado,
+              p.monto_centavos, p.moneda, p.mp_status, p.mp_status_detail,
+              p.reembolso_pendiente, p.motivo_reembolso, p.mp_refund_id, p.aprobado_en,
+              p.reembolsado_en, p.revision_admin, p.revision_motivo,
+              p.payouts_pagados_al_reembolsar, p.revision_resuelta_por,
+              ra.email AS revision_resuelta_por_email, p.revision_resuelta_en,
+              p.revision_nota, p.creado_en, p.actualizado_en
+       FROM pagos p
+       LEFT JOIN usuarios ra ON ra.id = p.revision_resuelta_por
+       WHERE p.compra_id = $1
+       ORDER BY p.creado_en ASC, p.id;`,
+      [compraId],
+    );
+    return result.rows;
   },
 
   // Compras 'pendiente_pago' (o canceladas con un intento rechazado, por un cobro tardío a reembolsar)

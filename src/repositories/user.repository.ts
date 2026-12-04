@@ -1,4 +1,5 @@
 import pool from "../config/db.config";
+import { AdministradorRow } from "../interfaces/admin.interface";
 import {
   Material,
   Tecnologia,
@@ -258,6 +259,56 @@ export const userRepository = {
     `;
     const result = await db.query(query, [userId, rol]);
     return result.rows[0] || null;
+  },
+
+  // ── Administradores (panel admin) ────────────────────────────────────────
+  async listarAdmins(): Promise<AdministradorRow[]> {
+    const result = await pool.query<AdministradorRow>(
+      `SELECT u.id, u.email, u.username, u.creado_en, u.creado_por_admin_id,
+              c.email AS creado_por_email
+       FROM usuarios u
+       LEFT JOIN usuarios c ON c.id = u.creado_por_admin_id
+       WHERE u.rol_principal = 'admin'
+       ORDER BY u.creado_en ASC, u.id;`,
+    );
+    return result.rows;
+  },
+
+  // Bloquea TODAS las filas admin en orden de id: dos revocaciones concurrentes se serializan
+  // y la segunda ve el conjunto ya actualizado (no puede quedar la plataforma sin admins).
+  async lockAdmins(db: Db): Promise<{ id: string; email: string }[]> {
+    const result = await db.query<{ id: string; email: string }>(
+      `SELECT id, email FROM usuarios
+       WHERE rol_principal = 'admin'
+       ORDER BY id
+       FOR UPDATE;`,
+    );
+    return result.rows;
+  },
+
+  async existeUsuario(db: Db, id: string): Promise<boolean> {
+    const result = await db.query(`SELECT 1 FROM usuarios WHERE id = $1;`, [id]);
+    return (result.rowCount ?? 0) > 0;
+  },
+
+  // Siempre una cuenta nueva con rol admin (nunca promueve una existente: el email es UNIQUE).
+  async crearAdmin(data: {
+    email: string;
+    username: string | null;
+    passwordHash: string;
+    creadoPorAdminId: string;
+  }): Promise<AdministradorRow> {
+    const result = await pool.query<AdministradorRow>(
+      `WITH nuevo AS (
+         INSERT INTO usuarios (email, username, password_hash, rol_principal, creado_por_admin_id)
+         VALUES ($1, $2, $3, 'admin', $4)
+         RETURNING id, email, username, creado_en, creado_por_admin_id
+       )
+       SELECT n.*, c.email AS creado_por_email
+       FROM nuevo n LEFT JOIN usuarios c ON c.id = n.creado_por_admin_id;`,
+      [data.email, data.username, data.passwordHash, data.creadoPorAdminId],
+    );
+    return result.rows[0];
   },
 
   // Bloquea la fila del usuario para serializar cambios de rol concurrentes.

@@ -198,6 +198,95 @@ export const DISENOS_LISTADO_INDEXES_SQL = `
   ${DISENOS_DISENADOR_INDEX_SQL}
 `;
 
+// ── Panel de administración (v15) ────────────────────────────────────────────
+// Una transferencia manual que cubre varios payouts de un mismo vendedor. referencia UNIQUE:
+// una referencia identifica una sola transferencia (base de la idempotencia del lote).
+export const PAYOUT_LOTES_SQL = `
+  CREATE TABLE IF NOT EXISTS payout_lotes (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    usuario_id UUID NOT NULL,
+    referencia VARCHAR(255) NOT NULL,
+    destino VARCHAR(255) NOT NULL,
+    monto_total_centavos BIGINT NOT NULL CHECK (monto_total_centavos > 0),
+    cantidad INTEGER NOT NULL CHECK (cantidad > 0),
+    admin_id UUID NOT NULL,
+    creado_en TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT uq_payout_lote_referencia UNIQUE (referencia),
+    CONSTRAINT fk_payout_lote_usuario FOREIGN KEY (usuario_id) REFERENCES usuarios(id),
+    CONSTRAINT fk_payout_lote_admin FOREIGN KEY (admin_id) REFERENCES usuarios(id)
+  );
+  CREATE INDEX IF NOT EXISTS idx_payout_lotes_usuario ON payout_lotes (usuario_id, creado_en DESC);
+`;
+
+// Consistencia de la resolución de revisiones admin: resuelta => quién y nota, y solo sobre
+// algo marcado para revisión.
+export const PAGO_REVISION_RESUELTA_CHECK_SQL = `revision_resuelta_en IS NULL OR (revision_admin AND revision_resuelta_por IS NOT NULL AND revision_nota IS NOT NULL)`;
+export const ORDEN_REVISION_RESUELTA_CHECK_SQL = `revision_resuelta_en IS NULL OR (requiere_revision_admin AND revision_resuelta_por IS NOT NULL AND revision_nota IS NOT NULL)`;
+// Solo un movimiento pagado puede pertenecer a un lote.
+export const MOVIMIENTO_LOTE_CHECK_SQL = `payout_lote_id IS NULL OR estado = 'pagado'`;
+
+// Índices del panel admin (idempotentes): listado de compras por fecha, historial de payouts,
+// búsqueda por referencia y revisiones pendientes.
+export const PANEL_ADMIN_INDEXES_SQL = `
+  CREATE INDEX IF NOT EXISTS idx_compras_fecha ON compras (fecha DESC, id DESC);
+  CREATE INDEX IF NOT EXISTS idx_movimientos_pagados
+    ON movimientos (pagado_en DESC, id DESC) WHERE estado = 'pagado';
+  CREATE INDEX IF NOT EXISTS idx_movimientos_payout_referencia
+    ON movimientos (payout_referencia) WHERE payout_referencia IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS idx_movimientos_payout_lote
+    ON movimientos (payout_lote_id) WHERE payout_lote_id IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS idx_pagos_revision_pendiente
+    ON pagos (creado_en) WHERE revision_admin AND revision_resuelta_en IS NULL;
+  CREATE INDEX IF NOT EXISTS idx_ordenes_revision_pendiente
+    ON ordenes_fabricacion (revision_desde) WHERE requiere_revision_admin AND revision_resuelta_en IS NULL;
+`;
+
+// Agrega un CHECK sin bloquear la tabla en el ADD (NOT VALID) y lo valida después; idempotente.
+function checkConstraintMigrationSql(
+  tabla: string,
+  nombre: string,
+  expresion: string,
+): string {
+  return `
+    IF NOT EXISTS (
+      SELECT 1 FROM pg_constraint
+      WHERE conname = '${nombre}' AND conrelid = '${tabla}'::regclass
+    ) THEN
+      ALTER TABLE ${tabla} ADD CONSTRAINT ${nombre} CHECK (${expresion}) NOT VALID;
+    END IF;
+    ALTER TABLE ${tabla} VALIDATE CONSTRAINT ${nombre};`;
+}
+
+const PANEL_ADMIN_MIGRATION_SQL = `
+  ALTER TABLE usuarios
+    ADD COLUMN IF NOT EXISTS creado_por_admin_id UUID NULL REFERENCES usuarios(id);
+
+  ${PAYOUT_LOTES_SQL}
+
+  ALTER TABLE movimientos
+    ADD COLUMN IF NOT EXISTS payout_lote_id UUID NULL REFERENCES payout_lotes(id);
+
+  ALTER TABLE pagos
+    ADD COLUMN IF NOT EXISTS revision_resuelta_por UUID NULL REFERENCES usuarios(id),
+    ADD COLUMN IF NOT EXISTS revision_resuelta_en TIMESTAMPTZ NULL,
+    ADD COLUMN IF NOT EXISTS revision_nota TEXT NULL;
+
+  ALTER TABLE ordenes_fabricacion
+    ADD COLUMN IF NOT EXISTS revision_resuelta_por UUID NULL REFERENCES usuarios(id),
+    ADD COLUMN IF NOT EXISTS revision_resuelta_en TIMESTAMPTZ NULL,
+    ADD COLUMN IF NOT EXISTS revision_nota TEXT NULL;
+
+  DO $mig$
+  BEGIN
+    ${checkConstraintMigrationSql("pagos", "chk_pago_revision_resuelta", PAGO_REVISION_RESUELTA_CHECK_SQL)}
+    ${checkConstraintMigrationSql("ordenes_fabricacion", "chk_orden_revision_resuelta", ORDEN_REVISION_RESUELTA_CHECK_SQL)}
+    ${checkConstraintMigrationSql("movimientos", "chk_movimiento_lote", MOVIMIENTO_LOTE_CHECK_SQL)}
+  END
+  $mig$;
+
+  ${PANEL_ADMIN_INDEXES_SQL}
+`;
+
 // 1 = esquema con ledger de pagos y código de entrega HMAC (anterior al versionado).
 // 2 = hardening: uploads, disputas, retención de payouts, cooldown de cuenta, reintentos de
 //     webhook, invariantes del ledger. Todas las sentencias son idempotentes.
@@ -217,6 +306,8 @@ export const DISENOS_LISTADO_INDEXES_SQL = `
 //      indexar lower(f_unaccent(col)).
 // 14 = idx_disenos_activos_disenador: índice parcial (activos) por diseñador para el filtro
 //      disenadorId del listado, el resumen público del diseñador y "mis diseños".
+// 15 = panel admin: payout_lotes + movimientos.payout_lote_id, resolución de revisiones
+//      (pagos / ordenes_fabricacion), usuarios.creado_por_admin_id e índices del panel.
 export const MIGRATIONS: Migration[] = [
   { version: 1, nombre: "esquema_base", sql: "" },
   {
@@ -428,6 +519,11 @@ export const MIGRATIONS: Migration[] = [
     version: 14,
     nombre: "disenos_activos_por_disenador",
     sql: DISENOS_DISENADOR_INDEX_SQL,
+  },
+  {
+    version: 15,
+    nombre: "panel_admin",
+    sql: PANEL_ADMIN_MIGRATION_SQL,
   },
 ];
 

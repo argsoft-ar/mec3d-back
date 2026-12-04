@@ -13,6 +13,7 @@ import {
   ordenFabricacionSchemaDoc,
 } from "./orden-fabricacion.docs";
 import { chatPaths, chatSchemaDoc } from "./chat.docs";
+import { adminPaths, adminSchemaDoc } from "./admin.docs";
 
 const options: swaggerJsdoc.Options = {
   definition: {
@@ -50,6 +51,7 @@ const options: swaggerJsdoc.Options = {
         ...pagoSchemaDoc,
         ...ordenFabricacionSchemaDoc,
         ...chatSchemaDoc,
+        ...adminSchemaDoc,
       },
     },
     paths: {
@@ -60,6 +62,7 @@ const options: swaggerJsdoc.Options = {
       ...pagoPaths,
       ...ordenFabricacionPaths,
       ...chatPaths,
+      ...adminPaths,
     },
   },
   apis: [],
