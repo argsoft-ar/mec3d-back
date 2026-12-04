@@ -31,7 +31,9 @@ function mapDisputa(row: any): DisputaItem {
     ordenId: row.id,
     compraId: row.compra_id,
     compradorId: row.id_comprador,
+    compradorEmail: row.comprador_email ?? null,
     fabricanteId: row.fabricante_id,
+    fabricanteEmail: row.fabricante_email ?? null,
     estadoOrden: row.estado,
     estadoCompra: row.compra_estado,
     montoCentavos:
@@ -41,6 +43,7 @@ function mapDisputa(row: any): DisputaItem {
     abiertaEn: row.disputa_abierta_en,
     resolucion: row.disputa_resolucion,
     resueltaPor: row.disputa_resuelta_por,
+    resueltaPorEmail: row.disputa_resuelta_por_email ?? null,
     resueltaEn: row.disputa_resuelta_en,
     nota: row.disputa_nota,
   };

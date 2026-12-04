@@ -24,3 +24,11 @@ export function aTextoPlano(valor: string, max?: number): string {
   if (max === undefined || limpio.length <= max) return limpio;
   return `${limpio.slice(0, max - 1).trimEnd()}…`;
 }
+
+// Escapa los comodines de LIKE/ILIKE (\ primero) para usar con ESCAPE ${LIKE_ESCAPE_SQL}.
+// Solo para comparaciones sin normalización (sin unaccent; ver diseno.repository).
+export const LIKE_ESCAPE_SQL = "E'\\\\'"; // SQL: E'\\' (una barra invertida)
+
+export function escaparLike(valor: string): string {
+  return valor.replace(/[\\%_]/g, (c) => `\\${c}`);
+}

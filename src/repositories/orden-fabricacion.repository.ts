@@ -1,5 +1,29 @@
 import pool from "../config/db.config";
+import {
+  EstadoRevisionFiltro,
+  OrdenAdminRow,
+  RevisionOrdenRow,
+} from "../interfaces/admin.interface";
 import { Db } from "../utils/transaction.util";
+
+// Fila de revisión para el panel admin: orden + compra + emails involucrados.
+const SELECT_REVISION_ORDEN = `
+  SELECT o.id, o.compra_id, o.estado, o.precio_acordado, o.revision_motivo, o.revision_desde,
+         o.confirmada_en, o.revision_resuelta_por, ra.email AS revision_resuelta_por_email,
+         o.revision_resuelta_en, o.revision_nota,
+         c.estado AS compra_estado, c.monto_centavos AS compra_monto_centavos,
+         c.id_comprador AS comprador_id, uc.email AS comprador_email,
+         o.fabricante_id, uf.email AS fabricante_email
+  FROM ordenes_fabricacion o
+  JOIN compras c ON c.id = o.compra_id
+  JOIN usuarios uc ON uc.id = c.id_comprador
+  JOIN usuarios uf ON uf.id = o.fabricante_id
+  LEFT JOIN usuarios ra ON ra.id = o.revision_resuelta_por`;
+
+const FILTRO_REVISION_ORDEN: Record<EstadoRevisionFiltro, string> = {
+  pendientes: "o.requiere_revision_admin AND o.revision_resuelta_en IS NULL",
+  resueltas: "o.requiere_revision_admin AND o.revision_resuelta_en IS NOT NULL",
+};
 
 // Fragmento compartido de compatibilidad; asume $1 = tecnologiaId (int) y
 // $2 = materialIds (int[]) y el alias `u` sobre usuarios.
@@ -347,9 +371,14 @@ export const ordenFabricacionRepository = {
         `SELECT o.id, o.compra_id, o.fabricante_id, o.estado, o.disputa_motivo,
                 o.disputa_abierta_por, o.disputa_abierta_en, o.disputa_resolucion,
                 o.disputa_resuelta_por, o.disputa_resuelta_en, o.disputa_nota,
-                c.id_comprador, c.monto_centavos, c.estado AS compra_estado
+                c.id_comprador, c.monto_centavos, c.estado AS compra_estado,
+                uc.email AS comprador_email, uf.email AS fabricante_email,
+                ra.email AS disputa_resuelta_por_email
          FROM ordenes_fabricacion o
          JOIN compras c ON c.id = o.compra_id
+         JOIN usuarios uc ON uc.id = c.id_comprador
+         JOIN usuarios uf ON uf.id = o.fabricante_id
+         LEFT JOIN usuarios ra ON ra.id = o.disputa_resuelta_por
          WHERE ${filtro}
          ORDER BY o.disputa_abierta_en ASC, o.id
          LIMIT $1 OFFSET $2;`,
@@ -364,17 +393,98 @@ export const ordenFabricacionRepository = {
 
   // Órdenes 'confirmada' que superaron el plazo de entrega: se marcan para revisión de un
   // admin. Es solo un flag: nunca libera fondos ni cambia el estado de la orden.
+  // Si un admin ya la había revisado y la orden sigue sin completarse otro plazo completo
+  // contado desde la resolución, la revisión se REABRE (se limpian quién/cuándo/nota).
   async marcarEntregasVencidas(timeoutDias: number): Promise<string[]> {
     const result = await pool.query<{ id: string }>(
       `UPDATE ordenes_fabricacion
        SET requiere_revision_admin = true, revision_motivo = 'entrega_vencida',
-           revision_desde = now()
-       WHERE estado = 'confirmada' AND NOT requiere_revision_admin
+           revision_desde = now(),
+           revision_resuelta_por = NULL, revision_resuelta_en = NULL, revision_nota = NULL
+       WHERE estado = 'confirmada'
          AND COALESCE(confirmada_en, cerrado_en, creado_en) < now() - make_interval(days => $1)
+         AND (
+           NOT requiere_revision_admin
+           OR (revision_resuelta_en IS NOT NULL
+               AND revision_resuelta_en < now() - make_interval(days => $1))
+         )
        RETURNING id;`,
       [timeoutDias],
     );
     return result.rows.map((r) => r.id);
+  },
+
+  // ── Revisiones (panel admin) ─────────────────────────────────────────────
+  async listarRevisiones(
+    estado: EstadoRevisionFiltro,
+    limit: number,
+    offset: number,
+  ): Promise<{ rows: RevisionOrdenRow[]; total: number }> {
+    const filtro = FILTRO_REVISION_ORDEN[estado];
+    const orden =
+      estado === "pendientes"
+        ? "o.revision_desde ASC NULLS LAST, o.id"
+        : "o.revision_resuelta_en DESC, o.id";
+    const [rows, total] = await Promise.all([
+      pool.query<RevisionOrdenRow>(
+        `${SELECT_REVISION_ORDEN}
+         WHERE ${filtro}
+         ORDER BY ${orden}
+         LIMIT $1 OFFSET $2;`,
+        [limit, offset],
+      ),
+      pool.query<{ total: string }>(
+        `SELECT COUNT(*) AS total FROM ordenes_fabricacion o WHERE ${filtro};`,
+      ),
+    ]);
+    return { rows: rows.rows, total: Number(total.rows[0].total) };
+  },
+
+  async getRevision(id: string, db: Db = pool): Promise<RevisionOrdenRow | null> {
+    const result = await db.query<RevisionOrdenRow>(
+      `${SELECT_REVISION_ORDEN} WHERE o.id = $1;`,
+      [id],
+    );
+    return result.rows[0] ?? null;
+  },
+
+  // Solo marca la revisión como resuelta (auditoría); nunca cambia el estado ni mueve fondos.
+  async resolverRevision(
+    db: Db,
+    id: string,
+    adminId: string,
+    nota: string,
+  ): Promise<boolean> {
+    const result = await db.query(
+      `UPDATE ordenes_fabricacion
+       SET revision_resuelta_por = $2, revision_resuelta_en = now(), revision_nota = $3
+       WHERE id = $1 AND requiere_revision_admin AND revision_resuelta_en IS NULL;`,
+      [id, adminId, nota],
+    );
+    return result.rowCount === 1;
+  },
+
+  // Todas las órdenes de una compra para el detalle admin (con emails de los involucrados).
+  async listarPorCompraAdmin(compraId: string): Promise<OrdenAdminRow[]> {
+    const result = await pool.query<OrdenAdminRow>(
+      `SELECT o.id, o.estado, o.fabricante_id, uf.email AS fabricante_email,
+              o.precio_acordado, o.creado_en, o.cerrado_en, o.confirmada_en, o.entregado_en,
+              o.disputa_motivo, o.disputa_abierta_por, da.email AS disputa_abierta_por_email,
+              o.disputa_abierta_en, o.disputa_resolucion, o.disputa_resuelta_por,
+              dr.email AS disputa_resuelta_por_email, o.disputa_resuelta_en, o.disputa_nota,
+              o.requiere_revision_admin, o.revision_motivo, o.revision_desde,
+              o.revision_resuelta_por, rr.email AS revision_resuelta_por_email,
+              o.revision_resuelta_en, o.revision_nota
+       FROM ordenes_fabricacion o
+       JOIN usuarios uf ON uf.id = o.fabricante_id
+       LEFT JOIN usuarios da ON da.id = o.disputa_abierta_por
+       LEFT JOIN usuarios dr ON dr.id = o.disputa_resuelta_por
+       LEFT JOIN usuarios rr ON rr.id = o.revision_resuelta_por
+       WHERE o.compra_id = $1
+       ORDER BY o.creado_en ASC, o.id;`,
+      [compraId],
+    );
+    return result.rows;
   },
 
   // 'completado' se excluye a propósito: la orden entregada se oculta de "mis

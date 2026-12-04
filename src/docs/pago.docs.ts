@@ -143,6 +143,18 @@ export const pagoSchemaDoc = {
       compraId: { type: "string", format: "uuid" },
       ordenId: { type: "string", format: "uuid", nullable: true },
       liberadoEn: { type: "string", format: "date-time", nullable: true },
+      liberableDesde: { type: "string", format: "date-time", nullable: true },
+      enRetencion: { type: "boolean" },
+      cuentaEnCooldown: { type: "boolean" },
+      cuentaHabilitadaDesde: {
+        type: "string",
+        format: "date-time",
+        nullable: true,
+      },
+      pagable: {
+        type: "boolean",
+        description: "Fuera de retención, sin cooldown y con cuenta configurada",
+      },
       usuario: {
         type: "object",
         properties: {
@@ -633,7 +645,9 @@ export const pagoPaths = {
         400: err("Datos inválidos"),
         403: err("Requiere rol admin"),
         404: err("Movimiento no encontrado"),
-        409: err("El movimiento no está pendiente de payout"),
+        409: err(
+          "El movimiento no está pendiente de payout, está en retención, la cuenta está en cooldown o la referencia ya pertenece a un lote (code REFERENCIA_EN_USO)",
+        ),
       },
     },
   },
@@ -653,6 +667,7 @@ export const pagoPaths = {
                   intentados: { type: "integer" },
                   reembolsados: { type: "integer" },
                   pendientes: { type: "integer" },
+                  conPayoutsPagados: { type: "integer" },
                 },
               },
             },

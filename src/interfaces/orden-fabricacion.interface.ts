@@ -128,7 +128,9 @@ export interface DisputaItem {
   ordenId: string;
   compraId: string;
   compradorId: string;
+  compradorEmail: string | null;
   fabricanteId: string;
+  fabricanteEmail: string | null;
   estadoOrden: EstadoOrdenFabricacion;
   estadoCompra: EstadoCompra;
   montoCentavos: number | null;
@@ -137,6 +139,8 @@ export interface DisputaItem {
   abiertaEn: string | null;
   resolucion: ResolucionDisputa | null;
   resueltaPor: string | null;
+  // Email del admin que resolvió (auditoría visible en el panel).
+  resueltaPorEmail: string | null;
   resueltaEn: string | null;
   nota: string | null;
 }
