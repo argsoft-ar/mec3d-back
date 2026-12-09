@@ -60,6 +60,9 @@ export interface PagoRow {
   revision_admin: boolean;
   revision_motivo: string | null;
   payouts_pagados_al_reembolsar: number;
+  revision_resuelta_por?: string | null;
+  revision_resuelta_en?: string | null;
+  revision_nota?: string | null;
   creado_en: string;
   actualizado_en: string;
 }
@@ -76,6 +79,7 @@ export interface MovimientoRow {
   payout_referencia: string | null;
   payout_destino: string | null;
   payout_admin_id: string | null;
+  payout_lote_id?: string | null;
   liberado_en: string | null;
   liberable_desde: string | null;
   pagado_en: string | null;

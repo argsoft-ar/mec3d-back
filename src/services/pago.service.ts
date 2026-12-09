@@ -164,7 +164,7 @@ async function resolverPagoLocal(
 
   if (typeof hintId === "string" && UUID_RE.test(hintId)) {
     const hint = await pagoRepository.lockById(client, hintId);
-    if (hint && hint.compra_id === compra.id) {
+    if (hint?.compra_id === compra.id) {
       ordenId = hint.orden_id;
       if (
         hint.mp_payment_id === null &&
@@ -276,6 +276,13 @@ async function registrarReembolsoSinAprobar(
   }
 }
 
+// Motivo del reembolso de un pago aprobado sobre una compra que ya no lo admite.
+function motivoReembolsoNoVigente(estadoCompra: CompraRow["estado"]): string {
+  if (estadoCompra === "pendiente_pago") return "orden_no_vigente";
+  if (estadoCompra === "cancelada") return "compra_cancelada";
+  return "pago_duplicado";
+}
+
 async function aprobarPago(
   client: PoolClient,
   compra: CompraRow,
@@ -297,12 +304,7 @@ async function aprobarPago(
 
   if (!vigente) {
     // Plata cobrada que no corresponde a una compra abierta: se devuelve.
-    const motivo =
-      compra.estado === "pendiente_pago"
-        ? "orden_no_vigente"
-        : compra.estado === "cancelada"
-          ? "compra_cancelada"
-          : "pago_duplicado";
+    const motivo = motivoReembolsoNoVigente(compra.estado);
     await pagoRepository.marcarReembolsoPendiente(client, pago.id, motivo);
     return resultado("procesado", `pago_a_reembolsar:${motivo}`, {
       reembolsar: [pago.id],
@@ -328,7 +330,7 @@ async function aprobarPago(
     config,
   );
   for (const mov of movimientos) {
-    await movimientoRepository.insertar(client, mov);
+    await movimientoRepository.insertar(client, mov); // NOSONAR S9382: inserciones del ledger dentro de una única transacción y un único cliente de pg; no admite queries concurrentes
   }
   // Invariante del ledger: el desglose suma exactamente lo cobrado.
   const suma = await movimientoRepository.sumaDesglose(client, pago.id);
@@ -441,30 +443,9 @@ async function aplicarPagoMp(
   const compra = await compraRepository.lockById(client, compraId);
   if (!compra) return resultado("ignorado", "compra_inexistente");
 
-  const monedaOk = payment.currency_id === "ARS";
-  let montoMp: number | null;
-  try {
-    montoMp = pesosACentavos(payment.transaction_amount ?? Number.NaN);
-  } catch {
-    montoMp = null;
-  }
-  const montoOk =
-    montoMp !== null &&
-    compra.monto_centavos !== null &&
-    toCentavos(compra.monto_centavos) === montoMp;
-
-  if (!monedaOk || !montoOk) {
-    const motivo = !monedaOk ? "moneda_invalida" : "monto_invalido";
-    if (payment.status === "approved") {
-      return registrarCobroInvalido(client, compra, payment, motivo, montoMp);
-    }
-    if (!monedaOk)
-      return resultado("rechazado", `moneda_invalida:${payment.currency_id}`);
-    return resultado(
-      "rechazado",
-      montoMp === null ? "monto_invalido" : "monto_distinto_al_esperado",
-    );
-  }
+  const montoMp = montoMpEnCentavos(payment);
+  const cobroInvalido = await verificarCobro(client, compra, payment, montoMp);
+  if (cobroInvalido) return cobroInvalido;
   const montoCentavos = montoMp as number;
   const mpPaymentId = String(payment.id);
 
@@ -492,78 +473,150 @@ async function aplicarPagoMp(
     );
   }
 
-  if (
-    refetch &&
-    payment.status === "approved" &&
-    (pago.estado === "pendiente" || pago.estado === "rechazado")
-  ) {
-    const fresco = await refetch();
-    if (
-      fresco.status !== payment.status ||
-      fresco.transaction_amount_refunded !== payment.transaction_amount_refunded
-    ) {
-      payment = {
-        ...payment,
-        status: fresco.status,
-        status_detail: fresco.status_detail,
-        transaction_amount_refunded: fresco.transaction_amount_refunded,
-      };
-    }
-  }
+  payment = await refrescarPayment(payment, pago, refetch);
   const datos = datosMp(payment);
 
-  let r: ResultadoAplicacion;
+  const r = await aplicarEstadoMp(client, compra, pago, payment, datos, orden);
+  return revisarRefundParcial(client, compra, pago, payment, r);
+}
+
+// Monto de MP en centavos; null si no es un monto válido de hasta 2 decimales.
+function montoMpEnCentavos(payment: MpPayment): number | null {
+  try {
+    return pesosACentavos(payment.transaction_amount ?? Number.NaN);
+  } catch {
+    return null;
+  }
+}
+
+// Moneda y monto deben coincidir con la compra. Si no coinciden devuelve el resultado a
+// aplicar (rechazo, o registro para reembolso si MP ya lo aprobó); null si el cobro es válido.
+async function verificarCobro(
+  client: PoolClient,
+  compra: CompraRow,
+  payment: MpPayment,
+  montoMp: number | null,
+): Promise<ResultadoAplicacion | null> {
+  const monedaOk = payment.currency_id === "ARS";
+  const montoOk =
+    montoMp !== null &&
+    compra.monto_centavos !== null &&
+    toCentavos(compra.monto_centavos) === montoMp;
+  if (monedaOk && montoOk) return null;
+
+  const motivo = monedaOk ? "monto_invalido" : "moneda_invalida";
+  if (payment.status === "approved") {
+    return registrarCobroInvalido(client, compra, payment, motivo, montoMp);
+  }
+  if (!monedaOk)
+    return resultado("rechazado", `moneda_invalida:${payment.currency_id}`);
+  return resultado(
+    "rechazado",
+    montoMp === null ? "monto_invalido" : "monto_distinto_al_esperado",
+  );
+}
+
+// Antes de acreditar un pago aún no aprobado localmente, re-consulta MP (con el pago ya
+// bloqueado) y toma el estado fresco si cambió.
+async function refrescarPayment(
+  payment: MpPayment,
+  pago: PagoRow,
+  refetch: Refetch | undefined,
+): Promise<MpPayment> {
+  if (
+    !refetch ||
+    payment.status !== "approved" ||
+    (pago.estado !== "pendiente" && pago.estado !== "rechazado")
+  ) {
+    return payment;
+  }
+  const fresco = await refetch();
+  if (
+    fresco.status !== payment.status ||
+    fresco.transaction_amount_refunded !== payment.transaction_amount_refunded
+  ) {
+    return {
+      ...payment,
+      status: fresco.status,
+      status_detail: fresco.status_detail,
+      transaction_amount_refunded: fresco.transaction_amount_refunded,
+    };
+  }
+  return payment;
+}
+
+// Aplica localmente el estado del pago en MP.
+async function aplicarEstadoMp(
+  client: PoolClient,
+  compra: CompraRow,
+  pago: PagoRow,
+  payment: MpPayment,
+  datos: DatosMpPago,
+  orden: { id: string; estado: string; fabricante_id: string } | null,
+): Promise<ResultadoAplicacion> {
   switch (payment.status) {
     case "approved":
-      r = await aprobarPago(client, compra, pago, datos, orden);
-      break;
+      return aprobarPago(client, compra, pago, datos, orden);
 
     case "rejected":
     case "cancelled":
       if (pago.estado === "pendiente") {
         await pagoRepository.marcarRechazado(client, pago.id, datos);
-        r = resultado("procesado", `pago_${payment.status}`);
-      } else {
-        r = resultado("procesado", "sin_cambios");
+        return resultado("procesado", `pago_${payment.status}`);
       }
-      break;
+      return resultado("procesado", "sin_cambios");
 
     case "refunded":
-    case "charged_back": {
-      const status = payment.status;
-      if (pago.estado === "aprobado") {
-        const { yaPagados } = await aplicarReembolsoLocal(
-          client,
-          compra,
-          pago,
-          null,
-          status,
-        );
-        r = resultado(
-          "procesado",
-          yaPagados > 0
-            ? `${status}:requiere_revision_manual_payouts_pagados=${yaPagados}`
-            : status,
-        );
-      } else if (pago.estado === "pendiente" || pago.estado === "rechazado") {
-        // Devuelto en MP antes de acreditarse acá: queda registrado y no retiene fondos después.
-        await registrarReembolsoSinAprobar(client, compra, pago, status);
-        r = resultado("procesado", `${status}:sin_retencion`);
-      } else {
-        r = resultado("procesado", "sin_cambios");
-      }
-      break;
-    }
+    case "charged_back":
+      return aplicarDevolucionMp(client, compra, pago, payment.status);
 
     default:
       // pending / in_process / authorized / in_mediation: solo se registra el estado de MP.
       if (pago.estado === "pendiente") {
         await pagoRepository.actualizarMpStatus(client, pago.id, datos);
       }
-      r = resultado("procesado", `estado_intermedio:${payment.status}`);
+      return resultado("procesado", `estado_intermedio:${payment.status}`);
   }
+}
 
-  // Refund parcial hecho en MP (el estado sigue 'approved'): el ledger no lo refleja solo.
+// refunded / charged_back informado por MP.
+async function aplicarDevolucionMp(
+  client: PoolClient,
+  compra: CompraRow,
+  pago: PagoRow,
+  status: "refunded" | "charged_back",
+): Promise<ResultadoAplicacion> {
+  if (pago.estado === "aprobado") {
+    const { yaPagados } = await aplicarReembolsoLocal(
+      client,
+      compra,
+      pago,
+      null,
+      status,
+    );
+    return resultado(
+      "procesado",
+      yaPagados > 0
+        ? `${status}:requiere_revision_manual_payouts_pagados=${yaPagados}`
+        : status,
+    );
+  }
+  if (pago.estado === "pendiente" || pago.estado === "rechazado") {
+    // Devuelto en MP antes de acreditarse acá: queda registrado y no retiene fondos después.
+    await registrarReembolsoSinAprobar(client, compra, pago, status);
+    return resultado("procesado", `${status}:sin_retencion`);
+  }
+  return resultado("procesado", "sin_cambios");
+}
+
+// Refund parcial hecho en MP (el estado sigue 'approved'): el ledger no lo refleja solo.
+async function revisarRefundParcial(
+  client: PoolClient,
+  compra: CompraRow,
+  pago: PagoRow,
+  payment: MpPayment,
+  r: ResultadoAplicacion,
+): Promise<ResultadoAplicacion> {
   const devuelto = payment.transaction_amount_refunded ?? 0;
   if (
     devuelto > 0 &&
@@ -578,7 +631,7 @@ async function aplicarPagoMp(
     alertar(
       `el pago ${pago.id} (compra ${compra.id}) tiene un refund parcial en MP (${devuelto}): revisión manual`,
     );
-    r = { ...r, detalle: `${r.detalle}:refund_parcial_revision_admin` };
+    return { ...r, detalle: `${r.detalle}:refund_parcial_revision_admin` };
   }
   return r;
 }
@@ -590,7 +643,7 @@ async function completarPostCommit(
 ): Promise<void> {
   for (const pagoId of aplicado.reembolsar) {
     try {
-      await pagoService.reembolsar(pagoId, "pago_no_vigente");
+      await pagoService.reembolsar(pagoId, "pago_no_vigente"); // NOSONAR S9382: reembolsos contra la API de Mercado Pago (rate limit); se ejecutan de a uno y cada fallo se aísla
     } catch (error) {
       console.error(
         `❌ Reembolso pendiente del pago ${pagoId}:`,
@@ -646,7 +699,7 @@ export const pagoService = {
           client,
           compra.id,
         );
-        if (!orden || orden.estado !== "trato_cerrado") {
+        if (orden?.estado !== "trato_cerrado") {
           throw new ConflictError(
             "El pago de una fabricación se habilita al cerrarse el trato",
           );
@@ -910,7 +963,7 @@ export const pagoService = {
 
     for (const compraId of compraIds) {
       try {
-        const busqueda = await payment.search({
+        const busqueda = await payment.search({ // NOSONAR S9382: consultas secuenciales a la API de Mercado Pago (rate limit) y cada compra se aplica en su propia transacción
           options: {
             external_reference: compraId,
             status: "approved",
@@ -921,13 +974,13 @@ export const pagoService = {
         });
         for (const encontrado of busqueda.results ?? []) {
           if (encontrado.id === undefined || encontrado.id === null) continue;
-          const completo = (await payment.get({
+          const completo = (await payment.get({ // NOSONAR S9382: consultas secuenciales a la API de Mercado Pago (rate limit)
             id: String(encontrado.id),
           })) as MpPayment;
-          const aplicado = await withTransaction((client) =>
+          const aplicado = await withTransaction((client) => // NOSONAR S9382: los pagos de una misma compra se aplican en orden; transacciones concurrentes competirían por el lock de la compra
             aplicarPagoMp(client, completo),
           );
-          await completarPostCommit(aplicado);
+          await completarPostCommit(aplicado); // NOSONAR S9382: el post-commit (reembolsos/payouts) debe ocurrir tras el commit de este pago y antes del siguiente
           if (aplicado.detalle.startsWith("pago_aprobado"))
             resumen.acreditados++;
         }
@@ -1024,7 +1077,7 @@ export const pagoService = {
       if (!fila) throw new NotFoundError("Pago no encontrado");
       const compra = await compraRepository.lockById(client, fila.compra_id);
       const pago = await pagoRepository.lockById(client, pagoId);
-      if (!compra || !pago || pago.estado !== "aprobado") return 0;
+      if (!compra || pago?.estado !== "aprobado") return 0;
       return (
         await aplicarReembolsoLocal(client, compra, pago, refundId, "refunded")
       ).yaPagados;
@@ -1050,7 +1103,7 @@ export const pagoService = {
     let conPayoutsPagados = 0;
     for (const pago of pagos) {
       try {
-        const { resultado, yaPagados } = await this.reembolsarConDetalle(
+        const { resultado, yaPagados } = await this.reembolsarConDetalle( // NOSONAR S9382: reembolsos contra la API de Mercado Pago (rate limit); secuenciales para aislar fallos y no saturar el pool
           pago.id,
         );
         if (resultado === "reembolsado") reembolsados++;

@@ -61,8 +61,8 @@ const migrate = async () => {
       for (const m of MIGRATIONS) {
         if (versiones.has(m.version)) continue;
         console.log(`🔄 Aplicando migración ${m.version} (${m.nombre})...`);
-        if (m.sql) await client.query(m.sql);
-        await client.query(
+        if (m.sql) await client.query(m.sql); // NOSONAR S9382: las migraciones deben ejecutarse en orden secuencial dentro de una única transacción
+        await client.query( // NOSONAR S9382: el registro de cada migración va en la misma transacción y cliente, en orden
           "INSERT INTO schema_migrations (version, nombre) VALUES ($1, $2) ON CONFLICT (version) DO NOTHING",
           [m.version, m.nombre],
         );

@@ -34,7 +34,7 @@ export function centavosAPesos(centavos: number): number {
 export function toCentavos(value: string | number | null | undefined): number {
   const n = Number(value ?? 0);
   if (!Number.isSafeInteger(n)) {
-    throw new Error(`Valor de centavos inválido: ${String(value)}`);
+    throw new TypeError(`Valor de centavos inválido: ${String(value)}`);
   }
   return n;
 }

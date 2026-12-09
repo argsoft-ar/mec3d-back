@@ -22,8 +22,7 @@ export const productPaths = {
           name: "q",
           in: "query",
           schema: { type: "string", minLength: 2, maxLength: 100 },
-          description:
-            "Búsqueda libre (subcadena) en título y descripción, sin distinguir mayúsculas ni tildes (\"engranaje\" encuentra \"Engranaje\" y \"diseno\" encuentra \"Diseño\"). Se normaliza (Unicode NFKC) y se recorta (trim); vacío o solo espacios se ignora. Tras normalizar debe tener entre 2 y 100 caracteres (1 solo carácter responde 400). %, _ y \\ (incluidas sus variantes Unicode como ％ o ＿) se buscan literalmente. Las requests con q tienen un límite propio por IP de 60 por minuto (429 al superarlo); sin q no aplica.",
+          description: String.raw`Búsqueda libre (subcadena) en título y descripción, sin distinguir mayúsculas ni tildes ("engranaje" encuentra "Engranaje" y "diseno" encuentra "Diseño"). Se normaliza (Unicode NFKC) y se recorta (trim); vacío o solo espacios se ignora. Tras normalizar debe tener entre 2 y 100 caracteres (1 solo carácter responde 400). %, _ y \ (incluidas sus variantes Unicode como ％ o ＿) se buscan literalmente. Las requests con q tienen un límite propio por IP de 60 por minuto (429 al superarlo); sin q no aplica.`,
         },
         {
           name: "categoria",

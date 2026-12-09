@@ -75,6 +75,55 @@ async function borrarObjeto(key: string): Promise<void> {
   }
 }
 
+interface FilaBackfill {
+  id: string;
+  archivo_url: string;
+  preview_url?: string | null;
+}
+
+interface ResumenBackfill {
+  procesados: number;
+  generados: number;
+  omitidos: number;
+}
+
+// Siguiente lote del backfill (keyset por id): sin preview o, con `regenerar`, todos.
+function listarLoteBackfill(
+  cursor: string,
+  lote: number,
+  regenerar: boolean | undefined,
+): Promise<FilaBackfill[]> {
+  return regenerar
+    ? disenoRepository.listarParaRegenerar(
+        cursor,
+        lote,
+        CATEGORIA_PLANOS_TECNICOS,
+      )
+    : disenoRepository.listarSinPreview(
+        cursor,
+        lote,
+        CATEGORIA_PLANOS_TECNICOS,
+      );
+}
+
+// Genera el preview de una fila del backfill y actualiza el resumen.
+async function procesarFilaBackfill(
+  fila: FilaBackfill,
+  regenerar: boolean | undefined,
+  resultado: ResumenBackfill,
+  log: (msg: string) => void,
+): Promise<void> {
+  resultado.procesados++;
+  const ok = await previewService.generar(
+    fila.id,
+    fila.archivo_url,
+    regenerar ? { reemplazarDe: fila.preview_url } : {},
+  );
+  if (ok) resultado.generados++;
+  else resultado.omitidos++;
+  log(`Diseño ${fila.id}: ${ok ? "preview generado" : "omitido"}`);
+}
+
 export const previewService = {
   // Genera, sube y registra el preview degradado. Best-effort: ante cualquier fallo loguea
   // solo el id del diseño y deja preview_url como estaba. Devuelve true si quedó guardado.
@@ -199,34 +248,12 @@ export const previewService = {
     const resultado = { procesados: 0, generados: 0, omitidos: 0 };
 
     for (;;) {
-      const filas: {
-        id: string;
-        archivo_url: string;
-        preview_url?: string | null;
-      }[] = opts.regenerar
-        ? await disenoRepository.listarParaRegenerar(
-            cursor,
-            lote,
-            CATEGORIA_PLANOS_TECNICOS,
-          )
-        : await disenoRepository.listarSinPreview(
-            cursor,
-            lote,
-            CATEGORIA_PLANOS_TECNICOS,
-          );
+      const filas = await listarLoteBackfill(cursor, lote, opts.regenerar);
       if (filas.length === 0) break;
       for (const fila of filas) {
-        resultado.procesados++;
-        const ok = await previewService.generar(
-          fila.id,
-          fila.archivo_url,
-          opts.regenerar ? { reemplazarDe: fila.preview_url } : {},
-        );
-        if (ok) resultado.generados++;
-        else resultado.omitidos++;
-        log(`Diseño ${fila.id}: ${ok ? "preview generado" : "omitido"}`);
+        await procesarFilaBackfill(fila, opts.regenerar, resultado, log); // NOSONAR S9382: la generación de previews es CPU/memoria intensiva (worker con límite de heap); se procesa de a una para no agotar recursos
       }
-      cursor = filas[filas.length - 1].id;
+      cursor = filas.at(-1)!.id;
     }
     return resultado;
   },
