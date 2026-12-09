@@ -6,6 +6,23 @@ import {
 } from "../interfaces/admin.interface";
 import { Db } from "../utils/transaction.util";
 
+// Parámetros de getFabricantesSugeridos (agrupados en un objeto).
+export interface FabricantesSugeridosParams {
+  tecnologiaId: number;
+  materialIds: number[];
+  zonaId: number | null;
+  provinciaPrefix: string | null;
+  excluirUsuarioId: string;
+  limit: number;
+  offset: number;
+  zonas: {
+    provincias: string[];
+    departamentos: string[];
+    localidadesCensales: string[];
+    localidadesGeoref: string[];
+  };
+}
+
 // Fila de revisión para el panel admin: orden + compra + emails involucrados.
 const SELECT_REVISION_ORDEN = `
   SELECT o.id, o.compra_id, o.estado, o.precio_acordado, o.revision_motivo, o.revision_desde,
@@ -591,21 +608,16 @@ export const ordenFabricacionRepository = {
   // (restaurando el cero inicial; localidad de 8 o departamento de 5) y georef_localidad_id
   // (id Georef de 11 = localidad censal de 8 + 3 dígitos; prov = 2, depto = 5 primeros).
   // Así un fabricante con zona_id de departamento y georef de localidad matchea en ambos niveles.
-  async getFabricantesSugeridos(
-    tecnologiaId: number,
-    materialIds: number[],
-    zonaId: number | null,
-    provinciaPrefix: string | null,
-    excluirUsuarioId: string,
-    limit: number,
-    offset: number,
-    zonas: {
-      provincias: string[];
-      departamentos: string[];
-      localidadesCensales: string[];
-      localidadesGeoref: string[];
-    },
-  ) {
+  async getFabricantesSugeridos({
+    tecnologiaId,
+    materialIds,
+    zonaId,
+    provinciaPrefix,
+    excluirUsuarioId,
+    limit,
+    offset,
+    zonas,
+  }: FabricantesSugeridosParams) {
     const query = `
       SELECT u.id, u.zona_id, u.georef_localidad_id, u.puntuacion, u.tagline, u.username
       FROM usuarios u

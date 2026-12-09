@@ -1,3 +1,4 @@
+import { PoolClient } from "pg";
 import { ordenFabricacionRepository } from "../repositories/orden-fabricacion.repository";
 import { compraRepository } from "../repositories/compra.repository";
 import { pagoRepository } from "../repositories/pago.repository";
@@ -20,6 +21,7 @@ import {
   ForbiddenError,
   NotFoundError,
 } from "../errors/app-error";
+import { sanitizeForLog } from "../utils/log.util";
 import { toCentavos } from "../utils/money.util";
 import { withTransaction } from "../utils/transaction.util";
 import { emitirMensajeSistema, mapOrden } from "./orden-fabricacion.service";
@@ -47,6 +49,57 @@ function mapDisputa(row: any): DisputaItem {
     resueltaEn: row.disputa_resuelta_en,
     nota: row.disputa_nota,
   };
+}
+
+// Disputa ya resuelta con la misma resolución: id del pago cuyo reembolso quedó pendiente
+// (para reintentarlo luego del commit) o null si no hay nada que reintentar.
+async function pagoConReembolsoPendiente(
+  client: PoolClient,
+  compraId: string,
+  resolucion: ResolucionDisputa,
+): Promise<string | null> {
+  const pago =
+    resolucion === "reembolsar_comprador"
+      ? await pagoRepository.getUltimoPorCompra(compraId, client)
+      : null;
+  return pago?.estado === "aprobado" && pago.reembolso_pendiente
+    ? pago.id
+    : null;
+}
+
+// Mueve los fondos según la resolución (dentro de la transacción de resolver): libera los
+// retenidos al fabricante o cancela la compra y marca el reembolso pendiente del pago.
+async function aplicarResolucion(
+  client: PoolClient,
+  compraId: string,
+  resolucion: ResolucionDisputa,
+): Promise<{ liberados: MovimientoRow[]; pagoId: string | null }> {
+  if (resolucion === "liberar_fabricante") {
+    if (
+      !(await compraRepository.completar(client, compraId, {
+        entrega: true,
+      }))
+    ) {
+      throw new ConflictError("La compra ya fue completada");
+    }
+    const liberados = await pagoService.liberarRetenidos(client, compraId);
+    return { liberados, pagoId: null };
+  }
+
+  const pago = await pagoRepository.lockAprobadoPrincipalPorCompra(
+    client,
+    compraId,
+  );
+  if (!pago) throw new ConflictError("No hay un pago aprobado para reembolsar");
+  if (!(await compraRepository.cancelar(client, compraId))) {
+    throw new ConflictError("La compra ya no puede cancelarse");
+  }
+  await pagoRepository.marcarReembolsoPendiente(
+    client,
+    pago.id,
+    "disputa_reembolso_comprador",
+  );
+  return { liberados: [], pagoId: pago.id };
 }
 
 export const disputaService = {
@@ -155,18 +208,14 @@ export const disputaService = {
             );
           }
           // Misma resolución: nada que mover; un reembolso pendiente se reintenta luego del commit.
-          const pago =
-            resolucion === "reembolsar_comprador"
-              ? await pagoRepository.getUltimoPorCompra(compra.id, client)
-              : null;
-          const pendiente =
-            pago && pago.estado === "aprobado" && pago.reembolso_pendiente
-              ? pago.id
-              : null;
           return {
             resuelta: bloqueada,
             idempotente: true,
-            pagoId: pendiente,
+            pagoId: await pagoConReembolsoPendiente(
+              client,
+              compra.id,
+              resolucion,
+            ),
             liberados: [] as MovimientoRow[],
           };
         }
@@ -180,35 +229,11 @@ export const disputaService = {
           );
         }
 
-        let liberados: MovimientoRow[] = [];
-        let pagoId: string | null = null;
-
-        if (resolucion === "liberar_fabricante") {
-          if (
-            !(await compraRepository.completar(client, compra.id, {
-              entrega: true,
-            }))
-          ) {
-            throw new ConflictError("La compra ya fue completada");
-          }
-          liberados = await pagoService.liberarRetenidos(client, compra.id);
-        } else {
-          const pago = await pagoRepository.lockAprobadoPrincipalPorCompra(
-            client,
-            compra.id,
-          );
-          if (!pago)
-            throw new ConflictError("No hay un pago aprobado para reembolsar");
-          if (!(await compraRepository.cancelar(client, compra.id))) {
-            throw new ConflictError("La compra ya no puede cancelarse");
-          }
-          await pagoRepository.marcarReembolsoPendiente(
-            client,
-            pago.id,
-            "disputa_reembolso_comprador",
-          );
-          pagoId = pago.id;
-        }
+        const { liberados, pagoId } = await aplicarResolucion(
+          client,
+          compra.id,
+          resolucion,
+        );
 
         const resuelta = await ordenFabricacionRepository.resolverDisputa(
           client,
@@ -236,7 +261,7 @@ export const disputaService = {
         payoutsYaPagados = r.yaPagados;
       } catch (error) {
         console.error(
-          `❌ Reembolso de la disputa de la orden ${ordenId} quedó pendiente:`,
+          `❌ Reembolso de la disputa de la orden ${sanitizeForLog(ordenId)} quedó pendiente:`,
           error instanceof Error ? error.message : error,
         );
         reembolso = "pendiente";

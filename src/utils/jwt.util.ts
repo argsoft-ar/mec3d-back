@@ -20,12 +20,12 @@ export const SESSION_AUDIENCE = "session";
 export const SOCKET_AUDIENCE = "socket";
 export const SOCKET_TOKEN_EXPIRES_IN_SECONDS = 60;
 
-const ROLES: readonly RolUsuario[] = [
+const ROLES: ReadonlySet<RolUsuario> = new Set<RolUsuario>([
   "comprador",
   "disenador",
   "fabricante",
   "admin",
-];
+]);
 
 function sign(
   payload: TokenPayload,
@@ -56,7 +56,7 @@ function verify(token: string, audience: string): TokenPayload | null {
     if (
       typeof id !== "string" ||
       typeof email !== "string" ||
-      !ROLES.includes(rolPrincipal as RolUsuario)
+      !ROLES.has(rolPrincipal as RolUsuario)
     ) {
       return null;
     }

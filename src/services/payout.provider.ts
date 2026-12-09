@@ -46,17 +46,17 @@ export async function solicitarPayouts(
   for (const mov of movimientos) {
     if (!mov.usuario_id || enRetencion(mov.liberable_desde)) continue;
     try {
-      const usuario = await userRepository.findById(mov.usuario_id);
+      const usuario = await userRepository.findById(mov.usuario_id); // NOSONAR S9382: payouts secuenciales a propósito: cada movimiento se procesa de a uno (proveedor externo con rate limit, fallos aislados)
       if (cuentaEnCooldown(usuario?.cuenta_mercadopago_actualizada_en))
         continue;
-      const resultado = await provider.solicitarPayout({
+      const resultado = await provider.solicitarPayout({ // NOSONAR S9382: llamadas al proveedor de payouts de a una para no exceder su rate limit ni duplicar transferencias
         movimientoId: mov.id,
         usuarioId: mov.usuario_id,
         montoCentavos: toCentavos(mov.monto_centavos),
         destino: usuario?.cuenta_mercadopago ?? null,
       });
       if (resultado.estado === "pagado") {
-        await withTransaction(async (client) => {
+        await withTransaction(async (client) => { // NOSONAR S9382: el registro del payout se confirma en su propia transacción antes de pasar al siguiente movimiento
           const bloqueado = await movimientoRepository.lockPayoutPendiente(
             client,
             mov.id,

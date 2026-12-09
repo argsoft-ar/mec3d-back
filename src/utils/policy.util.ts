@@ -75,9 +75,12 @@ export function esCuentaMercadopagoValida(valor: string): boolean {
   return valor.includes("@") && emailSchema.safeParse(valor).success;
 }
 
+// Instante de la última actualización de la cuenta (fila de pg o valor ausente).
+type FechaActualizacionCuenta = Date | string | null | undefined;
+
 // Instante desde el que se puede pagar a la cuenta tras cambiarla; null si nunca cambió.
 export function cuentaHabilitadaDesde(
-  actualizadaEn: Date | string | null | undefined,
+  actualizadaEn: FechaActualizacionCuenta,
 ): Date | null {
   if (!actualizadaEn) return null;
   return new Date(
@@ -86,7 +89,7 @@ export function cuentaHabilitadaDesde(
 }
 
 export function cuentaEnCooldown(
-  actualizadaEn: Date | string | null | undefined,
+  actualizadaEn: FechaActualizacionCuenta,
   ahora: Date = new Date(),
 ): boolean {
   const hasta = cuentaHabilitadaDesde(actualizadaEn);

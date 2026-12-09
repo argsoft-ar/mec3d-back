@@ -281,6 +281,8 @@ describe("código de entrega (HMAC)", () => {
 });
 
 describe("mapeo de errores de PostgreSQL", () => {
+  afterEach(() => jest.restoreAllMocks());
+
   it.each([
     ["23505", 409],
     ["23503", 409],
@@ -310,8 +312,6 @@ describe("mapeo de errores de PostgreSQL", () => {
       body: json.mock.calls[0][0],
     };
   };
-
-  afterEach(() => jest.restoreAllMocks());
 
   it("errorHandler responde 409/400 sin filtrar detalles del driver", () => {
     const pgErr = Object.assign(

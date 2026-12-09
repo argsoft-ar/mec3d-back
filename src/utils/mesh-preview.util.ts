@@ -72,7 +72,7 @@ class MallaBuilder {
     const fy = Math.fround(y);
     const fz = Math.fround(z);
     if (!Number.isFinite(fx) || !Number.isFinite(fy) || !Number.isFinite(fz)) {
-      throw new Error("Malla inválida: coordenada no finita");
+      throw new TypeError("Malla inválida: coordenada no finita");
     }
     if (this.nv >= MAX_INPUT_VERTICES) {
       throw new Error("Malla demasiado grande");
@@ -179,6 +179,29 @@ function indiceObj(token: string, total: number): number {
   return raw > 0 ? raw - 1 : total + raw;
 }
 
+// Procesa una línea v/f del OBJ (entre pos y fin); las demás líneas se ignoran.
+function procesarLineaObj(
+  texto: string,
+  pos: number,
+  fin: number,
+  b: MallaBuilder,
+): void {
+  const esVertice = texto.startsWith("v ", pos);
+  if (!esVertice && !texto.startsWith("f ", pos)) return;
+  if (fin - pos > MAX_LINEA_OBJ)
+    throw new Error("OBJ inválido: línea demasiado larga");
+  const p = texto.slice(pos, fin).trim().split(/\s+/);
+  if (esVertice) {
+    b.addVertex(Number(p[1]), Number(p[2]), Number(p[3]));
+    return;
+  }
+  if (p.length < 4) return;
+  const idx = p.slice(1).map((t) => indiceObj(t, b.vertexCount));
+  for (let k = 1; k < idx.length - 1; k++) {
+    b.addTriangle(idx[0], idx[k], idx[k + 1]);
+  }
+}
+
 export function parseObj(buf: Uint8Array): Malla {
   // latin1: las líneas v/f son ASCII y así el string ocupa 1 byte por carácter.
   const texto = Buffer.from(
@@ -191,20 +214,7 @@ export function parseObj(buf: Uint8Array): Malla {
   while (pos < texto.length) {
     let fin = texto.indexOf("\n", pos);
     if (fin === -1) fin = texto.length;
-    const esVertice = texto.startsWith("v ", pos);
-    if (esVertice || texto.startsWith("f ", pos)) {
-      if (fin - pos > MAX_LINEA_OBJ)
-        throw new Error("OBJ inválido: línea demasiado larga");
-      const p = texto.slice(pos, fin).trim().split(/\s+/);
-      if (esVertice) {
-        b.addVertex(Number(p[1]), Number(p[2]), Number(p[3]));
-      } else if (p.length >= 4) {
-        const idx = p.slice(1).map((t) => indiceObj(t, b.vertexCount));
-        for (let k = 1; k < idx.length - 1; k++) {
-          b.addTriangle(idx[0], idx[k], idx[k + 1]);
-        }
-      }
-    }
+    procesarLineaObj(texto, pos, fin, b);
     pos = fin + 1;
   }
   return b.build();
@@ -327,11 +337,56 @@ function atributosNumericos(tag: string, nombres: readonly string[]): number[] {
 const ATRIBUTOS_VERTICE = ["x", "y", "z"] as const;
 const ATRIBUTOS_TRIANGULO = ["v1", "v2", "v3"] as const;
 
+// Estado del recorrido de un .model: si estamos dentro de <mesh> y el desplazamiento de índices.
+interface EstadoModelo {
+  enMesh: boolean;
+  offset: number;
+}
+
+// Fin del nombre de la etiqueta que abre en i (incluye la '/' de una etiqueta de cierre).
+function finNombreEtiqueta(xml: string, i: number, fin: number): number {
+  let n = i + 1;
+  if (xml.codePointAt(n) === 47) n++; // etiqueta de cierre
+  while (n < fin && (xml.codePointAt(n) ?? 0) > 32 && xml.codePointAt(n) !== 47) n++;
+  return n;
+}
+
+// Aplica la etiqueta [i, fin] al estado y a la malla.
+function procesarEtiqueta(
+  xml: string,
+  i: number,
+  fin: number,
+  estado: EstadoModelo,
+  b: MallaBuilder,
+): void {
+  const n = finNombreEtiqueta(xml, i, fin);
+  const nombre = xml.slice(i + 1, n);
+  if (nombre === "mesh") {
+    if (xml.codePointAt(fin - 1) !== 47) {
+      estado.enMesh = true;
+      estado.offset = b.vertexCount;
+    }
+  } else if (nombre === "/mesh") {
+    estado.enMesh = false;
+  } else if (estado.enMesh && nombre === "vertex") {
+    const [x, y, z] = atributosNumericos(
+      xml.slice(n, fin),
+      ATRIBUTOS_VERTICE,
+    );
+    b.addVertex(x, y, z);
+  } else if (estado.enMesh && nombre === "triangle") {
+    const [v1, v2, v3] = atributosNumericos(
+      xml.slice(n, fin),
+      ATRIBUTOS_TRIANGULO,
+    );
+    b.addTriangle(estado.offset + v1, estado.offset + v2, estado.offset + v3);
+  }
+}
+
 // Recorrido lineal por etiquetas (sin regex sobre el documento completo): una etiqueta sin cierre
 // o un '<' suelto no puede provocar backtracking cuadrático.
 function leerModelo(xml: string, b: MallaBuilder): void {
-  let enMesh = false;
-  let offset = 0;
+  const estado: EstadoModelo = { enMesh: false, offset: 0 };
   let i = 0;
   let fin = -1;
   for (;;) {
@@ -347,30 +402,7 @@ function leerModelo(xml: string, b: MallaBuilder): void {
       continue;
     }
 
-    let n = i + 1;
-    if (xml.codePointAt(n) === 47) n++; // etiqueta de cierre
-    while (n < fin && (xml.codePointAt(n) ?? 0) > 32 && xml.codePointAt(n) !== 47) n++;
-    const nombre = xml.slice(i + 1, n);
-    if (nombre === "mesh") {
-      if (xml.codePointAt(fin - 1) !== 47) {
-        enMesh = true;
-        offset = b.vertexCount;
-      }
-    } else if (nombre === "/mesh") {
-      enMesh = false;
-    } else if (enMesh && nombre === "vertex") {
-      const [x, y, z] = atributosNumericos(
-        xml.slice(n, fin),
-        ATRIBUTOS_VERTICE,
-      );
-      b.addVertex(x, y, z);
-    } else if (enMesh && nombre === "triangle") {
-      const [v1, v2, v3] = atributosNumericos(
-        xml.slice(n, fin),
-        ATRIBUTOS_TRIANGULO,
-      );
-      b.addTriangle(offset + v1, offset + v2, offset + v3);
-    }
+    procesarEtiqueta(xml, i, fin, estado, b);
     i = fin + 1;
   }
 }
@@ -503,31 +535,27 @@ function contarTriangulos(
   return n;
 }
 
-export function simplificarMalla(
-  malla: Malla,
-  maxTriangulos: number = PREVIEW_MAX_TRIANGLES,
-): Malla {
-  if (malla.indices.length === 0)
-    throw new Error("La malla no tiene triángulos");
-  const caja = calcularCaja(malla.vertices);
-  if (!(caja.extension > 0) || !Number.isFinite(caja.extension)) {
-    throw new Error("La malla es degenerada");
-  }
+// Umbral de área (al cuadrado) para una grilla dada: fracción de celda².
+function area2MinDeGrilla(extension: number, grilla: number): number {
+  const celda = extension / grilla;
+  return AREA_MIN_CELDA2 * celda * celda;
+}
 
-  // Búsqueda binaria de la grilla más fina que no supere el tope.
+// Búsqueda binaria de la grilla más fina que no supere el tope.
+function elegirGrilla(malla: Malla, caja: Cajas, maxTriangulos: number): number {
   let lo = MIN_GRID;
   let hi = MAX_GRID;
   let mejor = MIN_GRID;
-  const area2Min = (grilla: number) => {
-    const celda = caja.extension / grilla;
-    return AREA_MIN_CELDA2 * celda * celda;
-  };
   while (lo <= hi) {
     const mid = (lo + hi) >> 1;
     const { clusterDe, vertices } = agrupar(malla.vertices, caja, mid);
     if (
-      contarTriangulos(malla.indices, clusterDe, vertices, area2Min(mid)) <=
-      maxTriangulos
+      contarTriangulos(
+        malla.indices,
+        clusterDe,
+        vertices,
+        area2MinDeGrilla(caja.extension, mid),
+      ) <= maxTriangulos
     ) {
       mejor = mid;
       lo = mid + 1;
@@ -535,9 +563,32 @@ export function simplificarMalla(
       hi = mid - 1;
     }
   }
+  return mejor;
+}
 
+// Rotación canónica: conserva la orientación y colapsa duplicados.
+function claveCanonica(a: number, b: number, c: number): string {
+  const m = Math.min(a, b, c);
+  if (m === a) return `${a},${b},${c}`;
+  if (m === b) return `${b},${c},${a}`;
+  return `${c},${a},${b}`;
+}
+
+export function simplificarMalla(
+  malla: Malla,
+  maxTriangulos: number = PREVIEW_MAX_TRIANGLES,
+): Malla {
+  if (malla.indices.length === 0)
+    throw new Error("La malla no tiene triángulos");
+  const caja = calcularCaja(malla.vertices);
+  // NaN también se rechaza: no es finito.
+  if (caja.extension <= 0 || !Number.isFinite(caja.extension)) {
+    throw new Error("La malla es degenerada");
+  }
+
+  const mejor = elegirGrilla(malla, caja, maxTriangulos);
   const { clusterDe, vertices } = agrupar(malla.vertices, caja, mejor);
-  const umbral = area2Min(mejor);
+  const umbral = area2MinDeGrilla(caja.extension, mejor);
 
   const vistos = new Set<string>();
   const salida = new Uint32Array(maxTriangulos * 3);
@@ -547,14 +598,7 @@ export function simplificarMalla(
     const b = clusterDe[malla.indices[t + 1]];
     const c = clusterDe[malla.indices[t + 2]];
     if (!trianguloValido(vertices, a, b, c, umbral)) continue;
-    // Rotación canónica: conserva la orientación y colapsa duplicados.
-    const m = Math.min(a, b, c);
-    const clave =
-      m === a
-        ? `${a},${b},${c}`
-        : m === b
-          ? `${b},${c},${a}`
-          : `${c},${a},${b}`;
+    const clave = claveCanonica(a, b, c);
     if (vistos.has(clave)) continue;
     vistos.add(clave);
     salida.set([a, b, c], nSalida * 3);

@@ -267,7 +267,7 @@ export const uploadModelMiddleware = multer({
     // 10 MB: requisito de negocio (modelos STL/3MF/STEP reales). La memoria queda acotada:
     // uploadConcurrencyLimiter (antes de multer) limita las subidas simultáneas por usuario y
     // global, y boundedMemoryStorage corta apenas se supera el límite del tipo de archivo.
-    fileSize: MAX_MODEL_SIZE_BYTES,
+    fileSize: MAX_MODEL_SIZE_BYTES, // NOSONAR S5693: 10 MB es requisito de negocio para modelos 3D (STL/3MF/STEP), igual al límite del frontend; la memoria queda acotada por uploadConcurrencyLimiter y boundedMemoryStorage
     files: 1,
     fields: 5,
     fieldSize: 1 * 1024 * 1024, // 1 MB, límite explícito para valores de campos no-archivo

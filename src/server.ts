@@ -2,7 +2,7 @@ import dotenv from "dotenv";
 // Cargar variables de entorno antes de importar la app
 dotenv.config();
 
-import http from "http";
+import http from "node:http";
 import app from "./app";
 import { initChatSocket } from "./sockets/chat.socket";
 import {
@@ -23,7 +23,7 @@ validateDeliveryCodeEnv();
 const httpServer = http.createServer(app);
 initChatSocket(httpServer);
 
-const startServer = async () => {
+const startServer = () => {
   try {
     // Aquí inicializaremos la conexión a la Base de Datos a futuro (ej. pg pool connect)
     // await db.connect();
@@ -39,7 +39,5 @@ const startServer = async () => {
   }
 };
 
-startServer().catch((err) => {
-  console.error("❌ Error al iniciar el servidor:", err);
-  process.exit(1);
-});
+// Los errores síncronos se manejan dentro de startServer (log + exit(1)).
+startServer();

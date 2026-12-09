@@ -109,8 +109,8 @@ export const userRepository = {
       // El cooldown de payouts arranca solo si la cuenta realmente cambia (los SET leen la fila vieja).
       fields.push(
         `cuenta_mercadopago_actualizada_en = CASE WHEN cuenta_mercadopago IS DISTINCT FROM $${idx}::varchar THEN now() ELSE cuenta_mercadopago_actualizada_en END`,
+        `cuenta_mercadopago = $${idx}::varchar`,
       );
-      fields.push(`cuenta_mercadopago = $${idx}::varchar`);
       idx++;
       values.push(
         data.cuentaMercadopago === "" ? null : data.cuentaMercadopago,

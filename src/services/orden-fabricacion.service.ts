@@ -59,16 +59,23 @@ import {
   TooManyRequestsError,
 } from "../errors/app-error";
 
-const ESTADOS_FINALES = [
+const ESTADOS_FINALES: ReadonlySet<string> = new Set([
   "trato_cerrado",
   "confirmada",
   "en_disputa",
   "cancelado",
   "rechazado",
   "completado",
-];
+]);
 
 type Rol = "comprador" | "fabricante";
+
+// Mensaje de sistema del chat según quién canceló la orden.
+function mensajeCancelacion(role: Rol | "admin"): string {
+  if (role === "comprador") return "El comprador canceló la orden";
+  if (role === "fabricante") return "El fabricante canceló la orden";
+  return "Un administrador canceló la orden";
+}
 
 // Estados con trato cerrado que el fabricante ve en su dashboard.
 const ESTADOS_CERRADOS_FABRICANTE = [
@@ -175,7 +182,7 @@ export async function emitirMensajeSistema(
     notificarMensaje(mensajeSistema);
   } catch (error) {
     console.error(
-      `❌ No se pudo notificar "${evento}" de la orden ${ordenId}:`,
+      `❌ No se pudo notificar "${evento}" de la orden ${sanitizeForLog(ordenId)}:`,
       error instanceof Error ? error.message : error,
     );
   }
@@ -418,15 +425,15 @@ export const ordenFabricacionService = {
 
     // Un nivel más específico reemplaza a su ancestro (ver refinarZonas); el resto va con OR.
     const refinadas = refinarZonas(zonas ?? SIN_FILTRO_ZONAS);
-    const rows = await ordenFabricacionRepository.getFabricantesSugeridos(
-      diseno.tecnologia_id,
+    const rows = await ordenFabricacionRepository.getFabricantesSugeridos({
+      tecnologiaId: diseno.tecnologia_id,
       materialIds,
       zonaId,
       provinciaPrefix,
-      compradorId,
+      excluirUsuarioId: compradorId,
       limit,
-      (page - 1) * limit,
-      {
+      offset: (page - 1) * limit,
+      zonas: {
         provincias: refinadas.provincias,
         departamentos: refinadas.departamentos,
         // zona_id guarda la localidad censal (8 dígitos): un id Georef de 11 también matchea por ella.
@@ -435,7 +442,7 @@ export const ordenFabricacionService = {
         ],
         localidadesGeoref: refinadas.localidades.filter((l) => l.length === 11),
       },
-    );
+    });
 
     return rows.map((row: any) => ({
       id: row.id,
@@ -469,7 +476,7 @@ export const ordenFabricacionService = {
           client,
           ordenId,
         );
-        if (!bloqueada || ESTADOS_FINALES.includes(bloqueada.estado)) {
+        if (!bloqueada || ESTADOS_FINALES.has(bloqueada.estado)) {
           throw new ConflictError(
             "Esta orden ya no admite nuevas propuestas de precio",
           );
@@ -581,7 +588,7 @@ export const ordenFabricacionService = {
       if (bloqueada.estado === "trato_cerrado") {
         throw new ConflictError("El trato para esta orden ya fue cerrado");
       }
-      if (ESTADOS_FINALES.includes(bloqueada.estado)) {
+      if (ESTADOS_FINALES.has(bloqueada.estado)) {
         throw new ConflictError("Esta orden ya no admite cierre de trato");
       }
       if (compra.tipo !== "fabricacion" || compra.estado !== "pendiente_pago") {
@@ -675,7 +682,7 @@ export const ordenFabricacionService = {
     } catch (error) {
       // El trato ya está cerrado: el comprador reintenta con POST /compras/:id/pagar.
       console.error(
-        `❌ No se pudo crear la preference de la orden ${ordenId}:`,
+        `❌ No se pudo crear la preference de la orden ${sanitizeForLog(ordenId)}:`,
         error instanceof Error ? error.message : error,
       );
     }
@@ -746,7 +753,7 @@ export const ordenFabricacionService = {
         client,
         ordenId,
       );
-      if (!compra || !bloqueada || bloqueada.estado !== "trato_cerrado") {
+      if (!compra || bloqueada?.estado !== "trato_cerrado") {
         throw new ConflictError(
           "La orden no está en condiciones de confirmar la entrega",
         );
@@ -850,7 +857,7 @@ export const ordenFabricacionService = {
         client,
         ordenId,
       );
-      if (!compra || !bloqueada || bloqueada.estado !== "confirmada") {
+      if (!compra || bloqueada?.estado !== "confirmada") {
         throw new ConflictError(
           "La orden no está en condiciones de confirmar la entrega",
         );
@@ -965,7 +972,7 @@ export const ordenFabricacionService = {
         reembolso = await pagoService.reembolsar(pagoId, "cancelacion_orden");
       } catch (error) {
         console.error(
-          `❌ Reembolso de la orden ${ordenId} quedó pendiente:`,
+          `❌ Reembolso de la orden ${sanitizeForLog(ordenId)} quedó pendiente:`,
           error instanceof Error ? error.message : error,
         );
         reembolso = "pendiente";
@@ -974,11 +981,7 @@ export const ordenFabricacionService = {
 
     await emitirMensajeSistema(
       ordenId,
-      role === "comprador"
-        ? "El comprador canceló la orden"
-        : role === "fabricante"
-          ? "El fabricante canceló la orden"
-          : "Un administrador canceló la orden",
+      mensajeCancelacion(role),
       "orden-cancelada",
     );
 

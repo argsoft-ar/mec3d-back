@@ -73,7 +73,7 @@ export const CATEGORIAS_NOMBRE_LOWER_INDEX_SQL = `
 `;
 
 // Formato de disenos.preview_url (key en R2 generada por el backend); espejo de PREVIEW_KEY_REGEX.
-export const PREVIEW_URL_CHECK_SQL = `preview_url IS NULL OR preview_url ~ '^previews/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\.stl$'`;
+export const PREVIEW_URL_CHECK_SQL = String.raw`preview_url IS NULL OR preview_url ~ '^previews/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.stl$'`;
 
 // preview_url es un derivado regenerable (previews:backfill): las filas que no cumplen el
 // formato se anulan antes de validar, as\u00ed la migraci\u00f3n no falla con datos existentes.
@@ -527,7 +527,7 @@ export const MIGRATIONS: Migration[] = [
   },
 ];
 
-export const SCHEMA_VERSION_ACTUAL = MIGRATIONS[MIGRATIONS.length - 1].version;
+export const SCHEMA_VERSION_ACTUAL = MIGRATIONS.at(-1)!.version;
 
 // Registra todas las versiones como aplicadas (esquema recién creado por init.ts).
 export const SCHEMA_VERSIONS_SQL = `
