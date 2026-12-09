@@ -248,7 +248,7 @@ export const previewService = {
     const resultado = { procesados: 0, generados: 0, omitidos: 0 };
 
     for (;;) {
-      const filas = await listarLoteBackfill(cursor, lote, opts.regenerar);
+      const filas = await listarLoteBackfill(cursor, lote, opts.regenerar); // NOSONAR S9382: paginación por cursor (keyset): cada lote depende del último id del anterior, y se procesa un lote a la vez para no acumular generaciones de previews CPU/memoria intensivas
       if (filas.length === 0) break;
       for (const fila of filas) {
         await procesarFilaBackfill(fila, opts.regenerar, resultado, log); // NOSONAR S9382: la generación de previews es CPU/memoria intensiva (worker con límite de heap); se procesa de a una para no agotar recursos

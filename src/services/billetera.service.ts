@@ -28,7 +28,7 @@ import {
   cuentaHabilitadaDesde,
   enRetencion,
 } from "../utils/policy.util";
-import { withTransaction } from "../utils/transaction.util";
+import { Db, withTransaction } from "../utils/transaction.util";
 
 const ESTADOS_BILLETERA: EstadoMovimiento[] = [
   "retenido",
@@ -49,6 +49,125 @@ function mapMovimiento(row: MovimientoRow) {
     liberableDesde: row.liberable_desde,
     pagadoEn: row.pagado_en,
   };
+}
+
+// --- Helpers de marcarLotePagado (mismo orden de validaciones y errores) ---
+
+function assertTodosEncontrados(ids: string[], movs: MovimientoRow[]): void {
+  if (movs.length === ids.length) return;
+  const encontrados = new Set(movs.map((m) => m.id));
+  const faltantes = ids.filter((id) => !encontrados.has(id));
+  throw new NotFoundError(
+    `Movimiento(s) no encontrado(s): ${faltantes.join(", ")}`,
+  );
+}
+
+// Devuelve el lote existente si la referencia ya registró exactamente este conjunto (idempotencia);
+// null si la referencia está libre. Lanza REFERENCIA_EN_USO si se usó para otro lote/payout.
+async function resolverReferenciaExistente(
+  client: Db,
+  referencia: string,
+  ids: string[],
+): Promise<PayoutLoteResultado | null> {
+  const existente = await payoutLoteRepository.getPorReferencia(
+    client,
+    referencia,
+  );
+  if (existente) {
+    const delLote = await movimientoRepository.listarPorLote(
+      client,
+      existente.id,
+    );
+    const mismoConjunto =
+      delLote.length === ids.length &&
+      delLote.every((m) => ids.includes(m.id));
+    if (!mismoConjunto) {
+      throw new ConflictError(
+        "La referencia ya se usó para otro lote de payouts",
+        "REFERENCIA_EN_USO",
+      );
+    }
+    return { lote: mapLote(existente, delLote), idempotente: true };
+  }
+  if (await movimientoRepository.existeReferenciaSinLote(client, referencia)) {
+    throw new ConflictError(
+      "La referencia ya se usó para otro payout",
+      "REFERENCIA_EN_USO",
+    );
+  }
+  return null;
+}
+
+function assertMovimientoPagable(mov: MovimientoRow): void {
+  if (mov.estado === "pagado") {
+    throw new ConflictError(
+      `El movimiento ${mov.id} ya fue pagado con otra referencia`,
+      "PAYOUT_YA_PAGADO",
+    );
+  }
+  if (mov.estado !== "pendiente_payout" || !mov.usuario_id) {
+    throw new ConflictError(
+      `El movimiento ${mov.id} no está pendiente de payout`,
+      "NO_PENDIENTE",
+    );
+  }
+  if (enRetencion(mov.liberable_desde)) {
+    const hasta = new Date(mov.liberable_desde as string).toISOString();
+    throw new ConflictError(
+      `El movimiento ${mov.id} está en período de retención hasta ${hasta}`,
+      "EN_RETENCION",
+    );
+  }
+}
+
+function assertMovimientosPagables(movs: MovimientoRow[]): void {
+  const usuarios = new Set(movs.map((m) => m.usuario_id));
+  if (usuarios.size > 1) {
+    throw new ConflictError(
+      "Todos los movimientos del lote deben ser del mismo vendedor",
+      "VENDEDORES_DISTINTOS",
+    );
+  }
+  for (const mov of movs) assertMovimientoPagable(mov);
+}
+
+// Devuelve la cuenta de Mercado Pago destino si está configurada y fuera del cooldown de 24 h.
+async function obtenerCuentaPagable(
+  client: Db,
+  usuarioId: string,
+): Promise<string> {
+  const cuenta = await userRepository.getCuentaPayout(client, usuarioId);
+  if (!cuenta?.cuenta_mercadopago) {
+    throw new ConflictError(
+      "El vendedor no tiene una cuenta de Mercado Pago configurada",
+      "CUENTA_NO_CONFIGURADA",
+    );
+  }
+  if (cuentaEnCooldown(cuenta.cuenta_mercadopago_actualizada_en)) {
+    throw new ConflictError(
+      `La cuenta del vendedor cambió hace menos de 24 h: pagable desde ${cuentaHabilitadaDesde(cuenta.cuenta_mercadopago_actualizada_en)?.toISOString()}`,
+      "CUENTA_EN_COOLDOWN",
+    );
+  }
+  return cuenta.cuenta_mercadopago;
+}
+
+async function insertarLote(
+  client: Db,
+  data: Parameters<typeof payoutLoteRepository.insertar>[1],
+): Promise<string> {
+  try {
+    return await payoutLoteRepository.insertar(client, data);
+  } catch (error) {
+    // Otra transacción registró la misma referencia (con movimientos disjuntos) en paralelo.
+    if ((error as { code?: string }).code === "23505") {
+      throw new ConflictError(
+        "La referencia ya se usó para otro lote de payouts",
+        "REFERENCIA_EN_USO",
+      );
+    }
+    throw error;
+  }
 }
 
 export const billeteraService = {
@@ -285,114 +404,38 @@ export const billeteraService = {
     const ids = [...new Set(movimientoIds.map((id) => id.toLowerCase()))];
     return withTransaction(async (client) => {
       const movs = await movimientoRepository.lockVariosPorId(client, ids);
-      if (movs.length !== ids.length) {
-        const encontrados = new Set(movs.map((m) => m.id));
-        const faltantes = ids.filter((id) => !encontrados.has(id));
-        throw new NotFoundError(
-          `Movimiento(s) no encontrado(s): ${faltantes.join(", ")}`,
-        );
-      }
+      assertTodosEncontrados(ids, movs);
 
-      const existente = await payoutLoteRepository.getPorReferencia(
+      const resultadoIdempotente = await resolverReferenciaExistente(
         client,
         referencia,
+        ids,
       );
-      if (existente) {
-        const delLote = await movimientoRepository.listarPorLote(
-          client,
-          existente.id,
-        );
-        const mismoConjunto =
-          delLote.length === ids.length &&
-          delLote.every((m) => ids.includes(m.id));
-        if (!mismoConjunto) {
-          throw new ConflictError(
-            "La referencia ya se usó para otro lote de payouts",
-            "REFERENCIA_EN_USO",
-          );
-        }
-        return { lote: mapLote(existente, delLote), idempotente: true };
-      }
-      if (await movimientoRepository.existeReferenciaSinLote(client, referencia)) {
-        throw new ConflictError(
-          "La referencia ya se usó para otro payout",
-          "REFERENCIA_EN_USO",
-        );
-      }
+      if (resultadoIdempotente) return resultadoIdempotente;
 
-      const usuarios = new Set(movs.map((m) => m.usuario_id));
-      if (usuarios.size > 1) {
-        throw new ConflictError(
-          "Todos los movimientos del lote deben ser del mismo vendedor",
-          "VENDEDORES_DISTINTOS",
-        );
-      }
-      for (const mov of movs) {
-        if (mov.estado === "pagado") {
-          throw new ConflictError(
-            `El movimiento ${mov.id} ya fue pagado con otra referencia`,
-            "PAYOUT_YA_PAGADO",
-          );
-        }
-        if (mov.estado !== "pendiente_payout" || !mov.usuario_id) {
-          throw new ConflictError(
-            `El movimiento ${mov.id} no está pendiente de payout`,
-            "NO_PENDIENTE",
-          );
-        }
-        if (enRetencion(mov.liberable_desde)) {
-          throw new ConflictError(
-            `El movimiento ${mov.id} está en período de retención hasta ${new Date(mov.liberable_desde as string).toISOString()}`,
-            "EN_RETENCION",
-          );
-        }
-      }
+      assertMovimientosPagables(movs);
 
       const usuarioId = movs[0].usuario_id as string;
-      const cuenta = await userRepository.getCuentaPayout(client, usuarioId);
-      if (!cuenta?.cuenta_mercadopago) {
-        throw new ConflictError(
-          "El vendedor no tiene una cuenta de Mercado Pago configurada",
-          "CUENTA_NO_CONFIGURADA",
-        );
-      }
-      if (cuentaEnCooldown(cuenta.cuenta_mercadopago_actualizada_en)) {
-        throw new ConflictError(
-          `La cuenta del vendedor cambió hace menos de 24 h: pagable desde ${cuentaHabilitadaDesde(cuenta.cuenta_mercadopago_actualizada_en)?.toISOString()}`,
-          "CUENTA_EN_COOLDOWN",
-        );
-      }
+      const destino = await obtenerCuentaPagable(client, usuarioId);
 
       const montoTotal = movs.reduce(
         (s, m) => s + toCentavos(m.monto_centavos),
         0,
       );
-      let loteId: string;
-      try {
-        loteId = await payoutLoteRepository.insertar(client, {
-          usuarioId,
-          referencia,
-          destino: cuenta.cuenta_mercadopago,
-          montoTotalCentavos: montoTotal,
-          cantidad: movs.length,
-          adminId,
-        });
-      } catch (error) {
-        // Otra transacción registró la misma referencia (con movimientos disjuntos) en paralelo.
-        if ((error as { code?: string }).code === "23505") {
-          throw new ConflictError(
-            "La referencia ya se usó para otro lote de payouts",
-            "REFERENCIA_EN_USO",
-          );
-        }
-        throw error;
-      }
+      const loteId = await insertarLote(client, {
+        usuarioId,
+        referencia,
+        destino,
+        montoTotalCentavos: montoTotal,
+        cantidad: movs.length,
+        adminId,
+      });
 
       const pagados = await movimientoRepository.marcarPagadosLote(
         client,
         ids,
         referencia,
-        { destino: cuenta.cuenta_mercadopago, adminId, loteId },
+        { destino, adminId, loteId },
       );
       if (pagados.length !== ids.length) {
         throw new ConflictError(
