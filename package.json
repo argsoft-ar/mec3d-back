@@ -19,7 +19,8 @@
     "seed": "ts-node src/database/seed.ts",
     "r2:cors": "ts-node src/scripts/set-r2-cors.ts",
     "previews:backfill": "ts-node src/scripts/backfill-previews.ts",
-    "previews:regenerate": "ts-node src/scripts/backfill-previews.ts --force"
+    "previews:regenerate": "ts-node src/scripts/backfill-previews.ts --force",
+    "georef:snapshot": "ts-node src/scripts/georef-snapshot.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.0.0",

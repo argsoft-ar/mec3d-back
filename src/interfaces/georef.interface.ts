@@ -35,3 +35,26 @@ export interface GeorefDepartamentosResponse extends GeorefBaseResponse {
 export interface GeorefLocalidadesResponse extends GeorefBaseResponse {
   localidades: Localidad[];
 }
+
+// Snapshot local (src/data/georef-snapshot.json) usado como respaldo si la API no responde.
+// Las localidades son censales INDEC (id de 8 dígitos), no BAHRA (11 dígitos) como la API.
+export interface SnapshotDepartamento {
+  id: string;
+  nombre: string;
+  provinciaId: string;
+}
+
+export interface SnapshotLocalidad {
+  id: string;
+  nombre: string;
+  provinciaId: string;
+  departamentoId: string | null;
+}
+
+export interface GeorefSnapshot {
+  generatedAt: string;
+  source: string;
+  provincias: Provincia[];
+  departamentos: SnapshotDepartamento[];
+  localidades: SnapshotLocalidad[];
+}

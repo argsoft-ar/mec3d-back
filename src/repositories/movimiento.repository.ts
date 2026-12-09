@@ -366,8 +366,9 @@ export const movimientoRepository = {
       condiciones.push(`m.pagado_en <= ${param(filtros.hasta)}::timestamptz`);
     }
     if (filtros.referencia) {
+      const patronReferencia = `%${escaparLike(filtros.referencia)}%`;
       condiciones.push(
-        `m.payout_referencia ILIKE ${param(`%${escaparLike(filtros.referencia)}%`)} ESCAPE ${LIKE_ESCAPE_SQL}`,
+        `m.payout_referencia ILIKE ${param(patronReferencia)} ESCAPE ${LIKE_ESCAPE_SQL}`,
       );
     }
     const where = condiciones.join(" AND ");
