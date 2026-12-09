@@ -588,22 +588,22 @@ describe("ordenFabricacionService.fabricantesSugeridos: filtro de zonas", () => 
       },
     );
 
-    expect(ordenes.getFabricantesSugeridos).toHaveBeenCalledWith(
-      3,
-      [1, 2],
-      6007010,
-      "06",
-      COMPRADOR,
-      10,
-      10,
-      {
+    expect(ordenes.getFabricantesSugeridos).toHaveBeenCalledWith({
+      tecnologiaId: 3,
+      materialIds: [1, 2],
+      zonaId: 6007010,
+      provinciaPrefix: "06",
+      excluirUsuarioId: COMPRADOR,
+      limit: 10,
+      offset: 10,
+      zonas: {
         // 06 y 02 contienen localidades/departamentos elegidos; 06007 contiene 06007010.
         provincias: [],
         departamentos: [],
         localidadesCensales: ["06007010", "02000010"],
         localidadesGeoref: ["06007010000", "02000010001"],
       },
-    );
+    });
     expect(res).toEqual([
       {
         id: FABRICANTE,
@@ -626,7 +626,7 @@ describe("ordenFabricacionService.fabricantesSugeridos: filtro de zonas", () => 
       undefined,
       { provincias: ["06", "14"], departamentos: ["06441"], localidades: [] },
     );
-    expect(ordenes.getFabricantesSugeridos.mock.calls[0][7]).toEqual({
+    expect(ordenes.getFabricantesSugeridos.mock.calls[0][0].zonas).toEqual({
       provincias: ["14"],
       departamentos: ["06441"],
       localidadesCensales: [],
@@ -642,7 +642,7 @@ describe("ordenFabricacionService.fabricantesSugeridos: filtro de zonas", () => 
       1,
       50,
     );
-    expect(ordenes.getFabricantesSugeridos.mock.calls[0][7]).toEqual({
+    expect(ordenes.getFabricantesSugeridos.mock.calls[0][0].zonas).toEqual({
       provincias: [],
       departamentos: [],
       localidadesCensales: [],

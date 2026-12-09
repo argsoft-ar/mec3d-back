@@ -75,7 +75,7 @@ export function isAllowedAssetUrl(
 
   if (kind === "archivo") {
     const r2 = env.R2_PUBLIC_URL ? parseUrl(env.R2_PUBLIC_URL) : null;
-    if (!r2 || url.origin !== r2.origin) return false;
+    if (r2?.origin !== url.origin) return false;
     const basePath = quitarBarrasFinales(r2.pathname);
     return url.pathname.startsWith(`${basePath}${R2_MODELOS_PREFIX}`);
   }
@@ -349,7 +349,7 @@ export const listProductsSchema = z.object({
         .string()
         .trim()
         .optional()
-        .transform((v) => (v ? v : undefined))
+        .transform((v) => v || undefined)
         .pipe(z.string().uuid("disenadorId debe ser un UUID válido").optional()),
       sortBy: z
         .enum(PRODUCT_SORT_BY, {

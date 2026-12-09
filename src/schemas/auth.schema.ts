@@ -4,9 +4,6 @@ import { usernameSchema, usernameFormatSchema } from "./common.schema";
 // Roles permitidos en registro público (SIN admin)
 const publicRoles = ["comprador", "disenador", "fabricante"] as const;
 
-// Todos los roles (para uso interno/admin)
-const allRoles = ["comprador", "disenador", "fabricante", "admin"] as const;
-
 // Reglas de email y contraseña del registro; las reutiliza también `db:bootstrap`.
 export const emailSchema = z
   .string()
@@ -60,16 +57,12 @@ export const emptyRequestSchema = z.object({
   body: z.object({}).optional(),
 });
 
-// Schema para que admins creen usuarios (incluye rol admin)
-export const adminCreateUserSchema = z.object({
+// Alta de un administrador desde el panel (POST /admin/administradores): siempre crea una cuenta
+// nueva con rol admin. Mismas reglas de email y contraseña que el registro público.
+export const crearAdministradorSchema = z.object({
   body: z.object({
-    email: z.string().email("Debe ser un email válido"),
-    password: z
-      .string()
-      .min(8, "La contraseña debe tener al menos 8 caracteres"),
-    rolPrincipal: z.enum(allRoles, {
-      error: "Rol no válido",
-    }),
-    zonaId: z.number().int().positive().max(99_999_999).optional(),
+    email: emailSchema,
+    password: passwordSchema,
+    username: usernameSchema.optional(),
   }),
 });

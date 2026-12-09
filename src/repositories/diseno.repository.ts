@@ -124,13 +124,13 @@ function ordenListado(sortBy: string | undefined): string {
 // escapar antes (en Node) los dejaría reintroducirse. El \ se escapa primero para no duplicar
 // los escapes de % y _. Literales E'...' para que el \ no dependa de standard_conforming_strings.
 // El patrón es inmutable sobre un parámetro, así que el planner puede usar el índice.
-const ESCAPE_LIKE = "E'\\\\'"; // SQL: E'\\' (una barra invertida)
+const ESCAPE_LIKE = String.raw`E'\\'`; // SQL: E'\\' (una barra invertida)
 
 function patronBusqueda(p: string): string {
   const normalizado = `lower(public.f_unaccent(${p}))`;
   const escapado =
-    `replace(replace(replace(${normalizado}, E'\\\\', E'\\\\\\\\'), ` +
-    `'%', E'\\\\%'), '_', E'\\\\_')`;
+    String.raw`replace(replace(replace(${normalizado}, E'\\', E'\\\\'), ` +
+    String.raw`'%', E'\\%'), '_', E'\\_')`;
   return `('%' || ${escapado} || '%')`;
 }
 

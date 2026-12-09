@@ -92,8 +92,8 @@ export const usuarioService = {
   // cambiar de rol con órdenes en curso ni con fondos retenidos o payouts pendientes, que
   // quedarían huérfanos de la función que los respalda.
   // `rolRequerido`: el endpoint solo aplica a quien tiene hoy ese rol (DELETE /usuarios/fabricante).
-  // El rol admin no se gestiona por autoservicio: lo asigna db:bootstrap y es la única cuenta que
-  // resuelve disputas y payouts, así que nunca se cambia (ni se pierde) por estos endpoints.
+  // El rol admin no se gestiona por autoservicio: lo asigna db:bootstrap o lo otorga/revoca otro
+  // admin desde el panel (administradorService), así que nunca se cambia (ni se pierde) por estos endpoints.
   async changeRol(
     userId: string,
     rol: string,

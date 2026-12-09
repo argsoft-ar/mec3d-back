@@ -152,6 +152,76 @@ async function resolverTecnologiaYMateriales(
   return { tecnologiaId: tec.id, materialIds: mats.map((m) => m.id) };
 }
 
+// PATCH: resuelve la tecnología indicada (si la hay) y registra el cambio en `updates`.
+// Devuelve la tecnología resultante del diseño.
+async function resolverTecnologiaParcial(
+  tecnologia: string | undefined,
+  materialesIndicados: boolean,
+  tecnologiaActual: number | null,
+  updates: Record<string, unknown>,
+): Promise<number | null> {
+  let tecnologiaId: number | null = tecnologiaActual ?? null;
+  if (tecnologia !== undefined) {
+    const tec = await catalogoService.resolverTecnologia(tecnologia);
+    if (tec.id !== tecnologiaActual) {
+      // Los materiales actuales (si los hay) pertenecen a la tecnología anterior.
+      if (!materialesIndicados && tecnologiaActual !== null) {
+        throw new ValidationError(
+          "Al cambiar la tecnología debe indicar también los materiales compatibles",
+        );
+      }
+      updates.tecnologiaId = tec.id;
+    }
+    tecnologiaId = tec.id;
+  }
+
+  if (materialesIndicados && tecnologiaId === null) {
+    throw new ValidationError(
+      "Los materiales requieren indicar la tecnología",
+    );
+  }
+  return tecnologiaId;
+}
+
+// Reglas por categoría sobre el estado resultante del diseño (PATCH).
+async function validarReglasDeCategoria(estado: {
+  disenoId: string;
+  esPlano: boolean;
+  formato: string | null | undefined;
+  tecnologiaId: number | null;
+  materialesIndicados: boolean;
+  categoriaAnterior: string | null | undefined;
+}): Promise<void> {
+  if (estado.esPlano) {
+    if (!esFormatoPlano(estado.formato)) {
+      throw new ValidationError(MSG_FORMATO_PLANO);
+    }
+    return;
+  }
+  if (estado.tecnologiaId === null) {
+    throw new ValidationError("La tecnología es obligatoria");
+  }
+  // Un plano (sin materiales) que pasa a otra categoría debe quedar con materiales.
+  if (
+    esCategoriaPlano(estado.categoriaAnterior) &&
+    !estado.materialesIndicados &&
+    (await catalogoService.getMaterialesDeDiseno(estado.disenoId)).length === 0
+  ) {
+    throw new ValidationError("Debe indicar al menos un material");
+  }
+}
+
+// Ids de los materiales indicados en un PATCH; undefined si no se indicaron (no se tocan).
+async function resolverMaterialIdsParcial(
+  materiales: string[] | undefined,
+  tecnologiaId: number | null,
+): Promise<number[] | undefined> {
+  if (materiales === undefined || tecnologiaId === null) return undefined;
+  return (
+    await catalogoService.resolverMateriales(materiales, tecnologiaId)
+  ).map((m) => m.id);
+}
+
 // archivoUrl / imagenUrl deben pertenecer a una subida registrada del propio usuario (tabla
 // uploads). Una URL que la plataforma no conoce (legacy, anterior al registro) solo se acepta
 // fuera de producción; la de otro usuario se rechaza siempre.
@@ -168,7 +238,7 @@ export async function verificarUploadsPropios(
     if (!url) continue;
     const key = claveUploadDesdeUrl(url, tipo, env);
     const duenio = key
-      ? await uploadRepository.getPropietario(key, tipo)
+      ? await uploadRepository.getPropietario(key, tipo) // NOSONAR S9382: solo dos chequeos; el orden define qué error se informa primero (archivoUrl antes que imagenUrl) y evita consultas tras un rechazo
       : null;
     if (duenio === userId) continue;
     if (duenio !== null) {
@@ -495,45 +565,21 @@ export const productService = {
     }
     const esPlano = esCategoriaPlano(categoriaNombre);
 
-    let tecnologiaId: number | null = existing.tecnologia_id ?? null;
-    if (tecnologia !== undefined) {
-      const tec = await catalogoService.resolverTecnologia(tecnologia);
-      if (tec.id !== existing.tecnologia_id) {
-        // Los materiales actuales (si los hay) pertenecen a la tecnología anterior.
-        if (materiales === undefined && existing.tecnologia_id !== null) {
-          throw new ValidationError(
-            "Al cambiar la tecnología debe indicar también los materiales compatibles",
-          );
-        }
-        updates.tecnologiaId = tec.id;
-      }
-      tecnologiaId = tec.id;
-    }
+    const tecnologiaId = await resolverTecnologiaParcial(
+      tecnologia,
+      materiales !== undefined,
+      existing.tecnologia_id,
+      updates,
+    );
 
-    if (materiales !== undefined && tecnologiaId === null) {
-      throw new ValidationError(
-        "Los materiales requieren indicar la tecnología",
-      );
-    }
-
-    // Reglas por categoría sobre el estado resultante del diseño.
-    if (esPlano) {
-      if (!esFormatoPlano(data.formato ?? existing.formato)) {
-        throw new ValidationError(MSG_FORMATO_PLANO);
-      }
-    } else {
-      if (tecnologiaId === null) {
-        throw new ValidationError("La tecnología es obligatoria");
-      }
-      // Un plano (sin materiales) que pasa a otra categoría debe quedar con materiales.
-      if (
-        esCategoriaPlano(existing.categoria_nombre) &&
-        materiales === undefined &&
-        (await catalogoService.getMaterialesDeDiseno(id)).length === 0
-      ) {
-        throw new ValidationError("Debe indicar al menos un material");
-      }
-    }
+    await validarReglasDeCategoria({
+      disenoId: id,
+      esPlano,
+      formato: data.formato ?? existing.formato,
+      tecnologiaId,
+      materialesIndicados: materiales !== undefined,
+      categoriaAnterior: existing.categoria_nombre,
+    });
 
     if (
       data.archivoUrl !== undefined ||
@@ -547,12 +593,10 @@ export const productService = {
       );
     }
 
-    const materialIds =
-      materiales === undefined || tecnologiaId === null
-        ? undefined
-        : (
-            await catalogoService.resolverMateriales(materiales, tecnologiaId)
-          ).map((m) => m.id);
+    const materialIds = await resolverMaterialIdsParcial(
+      materiales,
+      tecnologiaId,
+    );
 
     const cambiaAPlano =
       esPlano && !esCategoriaPlano(existing.categoria_nombre);

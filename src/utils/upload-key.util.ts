@@ -45,7 +45,7 @@ export function extractCloudinaryKey(
 ): string | null {
   const cloudName = env.CLOUDINARY_CLOUD_NAME;
   const url = parseUrl(imagenUrl);
-  if (!cloudName || !url || url.hostname.toLowerCase() !== CLOUDINARY_HOST)
+  if (!cloudName || url?.hostname.toLowerCase() !== CLOUDINARY_HOST)
     return null;
   if (!url.pathname.startsWith(`/${cloudName}/`)) return null;
 

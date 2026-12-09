@@ -9,3 +9,4 @@ export * from "./pago.schema";
 export * from "./orden-fabricacion.schema";
 export * from "./chat.schema";
 export * from "./catalogo.schema";
+export * from "./admin.schema";

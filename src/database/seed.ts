@@ -57,7 +57,7 @@ import { guardOrExit } from "./guard";
 
     const designerIds: Record<string, string> = {};
     for (const d of designers) {
-      const result = await client.query<{ id: string }>(
+      const result = await client.query<{ id: string }>( // NOSONAR S9382: el seed usa un único cliente de pg (no admite queries concurrentes) y debe insertar en orden determinista
         `INSERT INTO usuarios (email, password_hash, rol_principal, tagline, zona_id, cuenta_mercadopago)
          VALUES ($1, $2, 'disenador', $3, $4, $5)
          ON CONFLICT (email) DO UPDATE
@@ -96,7 +96,7 @@ import { guardOrExit } from "./guard";
     ];
 
     for (const f of fabricantes) {
-      const result = await client.query<{ id: string }>(
+      const result = await client.query<{ id: string }>( // NOSONAR S9382: el seed usa un único cliente de pg (no admite queries concurrentes) y debe insertar en orden determinista
         `INSERT INTO usuarios (email, password_hash, rol_principal, tagline, zona_id, cuenta_mercadopago)
          VALUES ($1, $2, 'fabricante', $3, $4, $5)
          ON CONFLICT (email) DO UPDATE
@@ -108,13 +108,13 @@ import { guardOrExit } from "./guard";
       );
       const fabricanteId = result.rows[0].id;
 
-      await client.query(
+      await client.query( // NOSONAR S9382: depende del id del fabricante recién insertado; mismo cliente de pg, sin queries concurrentes
         `INSERT INTO fabricante_tecnologias (fabricante_id, tecnologia, tecnologia_id)
          SELECT $1, t.nombre, t.id FROM tecnologias t WHERE t.nombre = 'Impresión 3D'
          ON CONFLICT DO NOTHING`,
         [fabricanteId],
       );
-      await client.query(
+      await client.query( // NOSONAR S9382: depende del id del fabricante recién insertado; mismo cliente de pg, sin queries concurrentes
         `INSERT INTO fabricante_materiales (fabricante_id, material, material_id)
          SELECT $1, m.nombre, m.id FROM materiales m
          WHERE m.nombre = ANY($2::text[])
@@ -357,7 +357,7 @@ import { guardOrExit } from "./guard";
       const catId = catMap[d.categoria] ?? null;
       const disenadorId = designerIds[d.disenador];
 
-      await client.query(
+      await client.query( // NOSONAR S9382: el seed usa un único cliente de pg (no admite queries concurrentes) y debe insertar en orden determinista
         `INSERT INTO disenos
            (disenador_id, titulo, descripcion, categoria_id, archivo_url, imagen_url,
             precio_base, rating, review_count, descargas, formato, especificaciones,
@@ -384,7 +384,7 @@ import { guardOrExit } from "./guard";
         ],
       );
 
-      await client.query(
+      await client.query( // NOSONAR S9382: requiere que el diseño de esta iteración ya esté insertado; mismo cliente de pg, sin queries concurrentes
         `INSERT INTO diseno_materiales (diseno_id, material_id)
          SELECT d.id, m.id
          FROM disenos d

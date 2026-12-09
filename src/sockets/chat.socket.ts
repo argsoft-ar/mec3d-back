@@ -1,6 +1,6 @@
 import { Server, Socket } from "socket.io";
 import { z } from "zod";
-import { Server as HttpServer } from "http";
+import { Server as HttpServer } from "node:http";
 import { verifySocketToken } from "../utils/jwt.util";
 import { chatRepository } from "../repositories/chat.repository";
 import { mapMensaje, chatService } from "../services/chat.service";

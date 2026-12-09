@@ -12,7 +12,7 @@ describe("migración 7: CHECK de preview_url", () => {
 
   it("no toca las versiones 1-6 ya aplicadas", () => {
     expect(MIGRATIONS.map((m) => m.version)).toEqual([
-      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14,
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
     ]);
     expect(MIGRATIONS[5].sql).toBe(
       "ALTER TABLE disenos ADD COLUMN IF NOT EXISTS preview_url TEXT NULL;",
@@ -98,10 +98,10 @@ describe("migración 14: índice parcial de diseños activos por diseñador", ()
   const DDL =
     "CREATE INDEX IF NOT EXISTS idx_disenos_activos_disenador\n    ON disenos (disenador_id, creado_en DESC, id DESC) WHERE eliminado_en IS NULL;";
 
-  it("crea el índice parcial (idempotente) y es la versión actual", () => {
+  it("crea el índice parcial (idempotente) y queda registrada", () => {
     expect(m14.nombre).toBe("disenos_activos_por_disenador");
     expect(m14.sql).toContain(DDL);
-    expect(SCHEMA_VERSION_ACTUAL).toBe(14);
+    expect(SCHEMA_VERSION_ACTUAL).toBeGreaterThanOrEqual(14);
     expect(SCHEMA_VERSIONS_SQL).toContain(
       "(14, 'disenos_activos_por_disenador')",
     );

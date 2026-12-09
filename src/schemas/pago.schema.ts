@@ -32,7 +32,7 @@ export const billeteraQuerySchema = z.object({
   }),
 });
 
-export const payoutsPendientesQuerySchema = paginationSchema;
+export { paginationSchema as payoutsPendientesQuerySchema } from "./pagination.schema";
 
 export const marcarPayoutPagadoSchema = z.object({
   body: z.object({

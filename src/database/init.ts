@@ -7,6 +7,11 @@ import {
   CONVERSACION_LECTURAS_SQL,
   DISENOS_LISTADO_INDEXES_SQL,
   LEDGER_TRIGGER_SQL,
+  MOVIMIENTO_LOTE_CHECK_SQL,
+  ORDEN_REVISION_RESUELTA_CHECK_SQL,
+  PAGO_REVISION_RESUELTA_CHECK_SQL,
+  PANEL_ADMIN_INDEXES_SQL,
+  PAYOUT_LOTES_SQL,
   PREVIEW_URL_CHECK_SQL,
   SCHEMA_MIGRATIONS_DDL,
   SCHEMA_VERSIONS_SQL,
@@ -21,6 +26,7 @@ export const RESET_SQL = `
   DROP FUNCTION IF EXISTS fn_verificar_ledger_pago() CASCADE;
   DROP TABLE IF EXISTS webhook_eventos CASCADE;
   DROP TABLE IF EXISTS movimientos CASCADE;
+  DROP TABLE IF EXISTS payout_lotes CASCADE;
   DROP TABLE IF EXISTS pagos CASCADE;
   DROP TABLE IF EXISTS conversacion_lecturas CASCADE;
   DROP TABLE IF EXISTS mensajes CASCADE;
@@ -63,6 +69,8 @@ export const SCHEMA_SQL = `
     username VARCHAR(30) UNIQUE,
     telefono VARCHAR(30),
     direccion VARCHAR(255),
+    -- Admin que creó la cuenta desde el panel (auditoría); NULL en registro público y db:bootstrap.
+    creado_por_admin_id UUID NULL REFERENCES usuarios(id),
     creado_en TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     actualizado_en TIMESTAMP DEFAULT CURRENT_TIMESTAMP
   );
@@ -265,6 +273,10 @@ export const SCHEMA_SQL = `
     requiere_revision_admin BOOLEAN NOT NULL DEFAULT false,
     revision_motivo VARCHAR(100) NULL,
     revision_desde TIMESTAMPTZ NULL,
+    -- Resolución de la revisión por un admin (solo la marca como revisada; nunca mueve fondos).
+    revision_resuelta_por UUID NULL REFERENCES usuarios(id),
+    revision_resuelta_en TIMESTAMPTZ NULL,
+    revision_nota TEXT NULL,
     CONSTRAINT fk_orden_compra FOREIGN KEY (compra_id) REFERENCES compras(id),
     CONSTRAINT fk_orden_fabricante FOREIGN KEY (fabricante_id) REFERENCES usuarios(id),
     CONSTRAINT chk_orden_estado
@@ -278,7 +290,8 @@ export const SCHEMA_SQL = `
     CONSTRAINT chk_orden_precios
       CHECK ((precio_propuesto_comprador IS NULL OR precio_propuesto_comprador > 0)
          AND (precio_propuesto_fabricante IS NULL OR precio_propuesto_fabricante > 0)),
-    CONSTRAINT chk_orden_intentos CHECK (intentos_codigo >= 0)
+    CONSTRAINT chk_orden_intentos CHECK (intentos_codigo >= 0),
+    CONSTRAINT chk_orden_revision_resuelta CHECK (${ORDEN_REVISION_RESUELTA_CHECK_SQL})
   );
   CREATE INDEX idx_ordenes_compra ON ordenes_fabricacion (compra_id);
   CREATE INDEX idx_ordenes_fabricante_estado ON ordenes_fabricacion (fabricante_id, estado);
@@ -363,13 +376,18 @@ export const SCHEMA_SQL = `
     revision_admin BOOLEAN NOT NULL DEFAULT false,
     revision_motivo VARCHAR(100) NULL,
     payouts_pagados_al_reembolsar INTEGER NOT NULL DEFAULT 0,
+    -- Resolución de la revisión por un admin (solo la marca como revisada; nunca mueve fondos).
+    revision_resuelta_por UUID NULL REFERENCES usuarios(id),
+    revision_resuelta_en TIMESTAMPTZ NULL,
+    revision_nota TEXT NULL,
     creado_en TIMESTAMPTZ NOT NULL DEFAULT now(),
     actualizado_en TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT uq_pago_mp_payment UNIQUE (mp_payment_id),
     CONSTRAINT fk_pago_compra FOREIGN KEY (compra_id) REFERENCES compras(id),
     CONSTRAINT fk_pago_orden FOREIGN KEY (orden_id) REFERENCES ordenes_fabricacion(id),
     CONSTRAINT chk_pago_moneda CHECK (moneda ~ '^[A-Z]{3}$'),
-    CONSTRAINT chk_pago_aprobado_en CHECK (estado <> 'aprobado' OR aprobado_en IS NOT NULL)
+    CONSTRAINT chk_pago_aprobado_en CHECK (estado <> 'aprobado' OR aprobado_en IS NOT NULL),
+    CONSTRAINT chk_pago_revision_resuelta CHECK (${PAGO_REVISION_RESUELTA_CHECK_SQL})
   );
   CREATE INDEX idx_pagos_compra ON pagos (compra_id);
   CREATE INDEX idx_pagos_orden ON pagos (orden_id);
@@ -377,6 +395,9 @@ export const SCHEMA_SQL = `
   CREATE INDEX idx_pagos_preference ON pagos (mp_preference_id);
   CREATE INDEX idx_pagos_reembolso_pendiente ON pagos (creado_en) WHERE reembolso_pendiente;
   CREATE INDEX idx_pagos_revision ON pagos (creado_en) WHERE revision_admin;
+
+  -- Transferencias manuales que cubren varios payouts de un vendedor (panel admin).
+  ${PAYOUT_LOTES_SQL}
 
   -- Ledger interno: fuente de verdad del escrow.
   -- Por cada pago aprobado: una 'retencion' por el total + el desglose
@@ -398,6 +419,8 @@ export const SCHEMA_SQL = `
     -- Cuenta destino y admin que registró la transferencia (auditoría del payout manual).
     payout_destino VARCHAR(255) NULL,
     payout_admin_id UUID NULL REFERENCES usuarios(id),
+    -- Lote (una transferencia para varios payouts); NULL si se pagó individualmente.
+    payout_lote_id UUID NULL REFERENCES payout_lotes(id),
     liberado_en TIMESTAMPTZ NULL,
     -- Un payout 'pendiente_payout' solo puede pagarse desde esta fecha (retención de descargas).
     liberable_desde TIMESTAMPTZ NULL,
@@ -415,7 +438,8 @@ export const SCHEMA_SQL = `
     CONSTRAINT chk_movimiento_pagado
       CHECK (estado <> 'pagado' OR (pagado_en IS NOT NULL AND payout_referencia IS NOT NULL AND payout_destino IS NOT NULL)),
     CONSTRAINT chk_movimiento_liberable
-      CHECK (estado <> 'pendiente_payout' OR liberable_desde IS NOT NULL)
+      CHECK (estado <> 'pendiente_payout' OR liberable_desde IS NOT NULL),
+    CONSTRAINT chk_movimiento_lote CHECK (${MOVIMIENTO_LOTE_CHECK_SQL})
   );
   -- A lo sumo una retención por compra (un solo pago respalda el escrow).
   CREATE UNIQUE INDEX uq_retencion_por_compra ON movimientos (compra_id) WHERE tipo = 'retencion';
@@ -424,6 +448,9 @@ export const SCHEMA_SQL = `
   CREATE INDEX idx_movimientos_usuario_estado ON movimientos (usuario_id, estado);
   CREATE INDEX idx_movimientos_usuario_fecha ON movimientos (usuario_id, creado_en DESC);
   CREATE INDEX idx_movimientos_payout_pendiente ON movimientos (creado_en) WHERE estado = 'pendiente_payout';
+
+  -- Panel admin: compras por fecha, historial de payouts y revisiones pendientes.
+  ${PANEL_ADMIN_INDEXES_SQL}
 
   ${LEDGER_TRIGGER_SQL}
 
